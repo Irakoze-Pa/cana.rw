@@ -56,7 +56,7 @@ async function run() {
       if (lots.length !== 1 || String(lots[0].rawMaterial) !== String(material._id) || Number(lots[0].receivedQuantity) !== quantity || Number(lots[0].unitCost) !== 8_000 || lots[0].excludeFromSupplierPayable) {
         throw new Error(`${poNumber} does not have exactly one matching payable receipt lot at the expected cost.`);
       }
-      const payments: any[] = await SupplierPayment.find({ purchaseOrder: po._id }).session(session);
+      const payments: any[] = await SupplierPayment.find({ $or: [{ purchaseOrder: po._id }, { "purchaseOrderAllocations.purchaseOrder": po._id }] }).session(session);
       if (payments.length) throw new Error(`${poNumber} has linked supplier payments; this correction needs a payment-aware reconciliation.`);
       const purchaseTransactions: any[] = await InventoryTransaction.find({ purchaseOrder: po._id, type: "Purchase" }).sort({ transactionDate: 1 }).session(session);
       if (purchaseTransactions.length !== 1 || Number(purchaseTransactions[0].quantity) !== quantity || Number(purchaseTransactions[0].unitCost) !== 8_000 || Number(purchaseTransactions[0].totalCost) !== oldTotal) {

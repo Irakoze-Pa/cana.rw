@@ -28,7 +28,7 @@ async function run() {
     await session.withTransaction(async () => {
       const po: any = await PurchaseOrder.findOne({ poNumber }).session(session);
       if (!po || po.status !== "received") throw new Error(`${poNumber} is not a received purchase order.`);
-      if (await SupplierPayment.exists({ purchaseOrder: po._id }).session(session)) throw new Error("This order has supplier payments and needs payment-aware reconciliation.");
+      if (await SupplierPayment.exists({ $or: [{ purchaseOrder: po._id }, { "purchaseOrderAllocations.purchaseOrder": po._id }] }).session(session)) throw new Error("This order has supplier payments and needs payment-aware reconciliation.");
       const changes: Record<string, unknown>[] = [];
       let alreadyApplied = true;
       for (const correction of corrections) {

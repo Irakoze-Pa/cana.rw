@@ -42,7 +42,7 @@ async function run() {
       if (!line || Number(line.quantity) !== 30 || ![2_600, 3_000].includes(Number(line.unitPrice))) {
         throw new Error("Purchase order line differs from expected 30 kg Ammonia; stopped without changes.");
       }
-      const payments = await SupplierPayment.countDocuments({ purchaseOrder: po._id }).session(session);
+      const payments = await SupplierPayment.countDocuments({ $or: [{ purchaseOrder: po._id }, { "purchaseOrderAllocations.purchaseOrder": po._id }] }).session(session);
       if (payments) throw new Error("This purchase order has linked payments; payment reconciliation is required before repricing.");
       const lot: any = await RawMaterialLot.findOne({ purchaseOrder: po._id, rawMaterial: material._id }).session(session);
       const purchase: any = await InventoryTransaction.findOne({ purchaseOrder: po._id, rawMaterial: material._id, type: "Purchase" }).session(session);

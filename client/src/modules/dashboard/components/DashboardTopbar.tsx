@@ -47,7 +47,7 @@ const titles: Record<string, string> = {
   "/management/cheques": "Cheque register",
   "/management/accounting": "Finance & accounting",
   "/management/reports": "Operational reports",
-  "/management/general-report": "General activity report",
+  "/management/general-report": "Activity & cash flow",
   "/management/staff": "Staff & access",
   "/management/payroll": "Payroll workspace",
   "/management/sites": "Site management",

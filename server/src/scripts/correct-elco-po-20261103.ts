@@ -43,7 +43,7 @@ async function run() {
       if (!receipt || !close(Number(receipt.quantity), oldQuantity) || !close(Number(receipt.quantityAfter), Number(receipt.quantityBefore) + oldQuantity)) throw new Error("The Acticide stock receipt no longer matches the expected 20 kg movement.");
       const later = await InventoryTransaction.countDocuments({ rawMaterial: material._id, transactionDate: { $gt: receipt.transactionDate } }).session(session);
       if (later) throw new Error("Later Acticide movements exist; replay is required before this correction can be applied.");
-      const payments = await SupplierPayment.countDocuments({ purchaseOrder: po._id }).session(session);
+      const payments = await SupplierPayment.countDocuments({ $or: [{ purchaseOrder: po._id }, { "purchaseOrderAllocations.purchaseOrder": po._id }] }).session(session);
       if (payments) throw new Error("This order has supplier payments and requires payment-aware reconciliation.");
       const inventory: any = await Inventory.findOne({ rawMaterial: material._id }).session(session);
       if (!inventory || !close(Number(inventory.quantity), Number(receipt.quantityAfter))) throw new Error("Current Acticide inventory does not reconcile to the receipt balance.");

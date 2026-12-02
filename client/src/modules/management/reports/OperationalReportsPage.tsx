@@ -541,11 +541,11 @@ export default function OperationalReportsPage() {
           value: `${report.actualLines} actual · ${report.estimatedLines} estimated`,
         },
         {
-          label: "Finished goods — Production Store",
+          label: "Current finished goods — Production Store",
           value: `${money(report.productionInventoryValue)} RWF`,
         },
         {
-          label: "Finished goods — Sales Store",
+          label: "Current finished goods — Sales Store",
           value: `${money(report.salesInventoryValue)} RWF`,
         },
       ],
@@ -561,7 +561,7 @@ export default function OperationalReportsPage() {
           ["Net profit / (loss)", money(report.netProfit)],
         ],
       },
-      notes: `${financeSummary ? "Figures follow posted accounting entries for the selected period. Costs include product costs, payroll, operating expenses, statutory costs and finance costs." : "Accounting workspace figures were unavailable; the result is provisional and excludes costs not loaded in this report."} Turnover excludes ${money(report.outputTax)} RWF of output tax. Customer and supplier payments are cash movements, not profit. ${report.estimatedLines ? `${report.estimatedLines} historical sale line(s) use the latest recorded production cost as an estimate for operational cost coverage.` : "Delivered sale lines use their delivery cost snapshot where available."}`,
+      notes: `${financeSummary ? "Figures follow posted accounting entries for the selected period. Costs include product costs, payroll, operating expenses, statutory costs and finance costs." : "Accounting workspace figures were unavailable; the result is provisional and excludes costs not loaded in this report."} Turnover excludes ${money(report.outputTax)} RWF of output tax. Customer and supplier payments are cash movements, not profit. The finished-goods inventory values are today's stock snapshot, not closing stock for the selected period. ${report.estimatedLines ? `${report.estimatedLines} historical sale line(s) use the latest recorded production cost as an estimate for operational cost coverage.` : "Delivered sale lines use their delivery cost snapshot where available."}`,
     });
   const printPaintSales = () =>
     printCanaDocument({
@@ -878,10 +878,10 @@ export default function OperationalReportsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3">
           <div>
             <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-slate-500">
-              Balance-sheet view
+              Current stock snapshot
             </p>
             <h2 className="mt-0.5 font-extrabold text-slate-950">
-              Finished-goods inventory value
+              Finished-goods value today
             </h2>
           </div>
           <span className="text-sm font-extrabold text-slate-950">
@@ -957,8 +957,8 @@ export default function OperationalReportsPage() {
           </table>
         </div>
         <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
-          Valued at production cost from the latest completed batch for each
-          product. Inventory is an asset, not revenue or profit.
+          Current stock is valued at production cost from the latest completed batch for each
+          product. This is today's snapshot, not stock on the selected period's end date. Inventory is an asset, not revenue or profit.
         </p>
       </section>
       <section className="overflow-hidden border border-slate-200 bg-white">

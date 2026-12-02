@@ -1,9 +1,17 @@
 import mongoose, { Schema } from "mongoose";
 
+const purchaseOrderAllocationSchema = new Schema({
+  purchaseOrder: { type: Schema.Types.ObjectId, ref: "PurchaseOrder", required: true },
+  amount: { type: Number, required: true, min: 0.01 },
+}, { _id: false });
+
 const supplierPaymentSchema = new Schema({
   paymentNumber: { type: String, required: true, unique: true, index: true },
   supplier: { type: Schema.Types.ObjectId, ref: "Supplier", required: true, index: true },
+  // Retained for existing single-order settlements; new consolidated settlements
+  // use purchaseOrderAllocations so one cheque can cover several received POs.
   purchaseOrder: { type: Schema.Types.ObjectId, ref: "PurchaseOrder", index: true },
+  purchaseOrderAllocations: { type: [purchaseOrderAllocationSchema], default: [] },
   openingPayable: { type: Schema.Types.ObjectId, ref: "SupplierOpeningPayable", index: true },
   amount: { type: Number, required: true, min: 0.01 },
   method: { type: String, enum: ["cash", "bank_transfer", "bank_cheque", "mobile_money", "other"], required: true },

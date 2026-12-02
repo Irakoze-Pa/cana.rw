@@ -52,12 +52,18 @@ type Payment = {
   amount: number;
   method: string;
   paidAt: string;
+  clearedAt?: string;
   chequeNumber?: string;
   bankName?: string;
   chequeDate?: string;
   chequeStatus?: ChequeStatus;
+  statusHistory?: Array<{ status: string; at: string }>;
   supplier?: Supplier;
   purchaseOrder?: { _id?: string; poNumber?: string; total?: number };
+  purchaseOrderAllocations?: Array<{
+    purchaseOrder?: { _id?: string; poNumber?: string; total?: number } | string;
+    amount: number;
+  }>;
   openingPayable?: { _id?: string; openingNumber?: string; description?: string };
 };
 type TreasuryAccount = { _id: string; name: string; type: "cash" | "bank" | "mobile_money"; balance: number; status: string };
@@ -78,8 +84,65 @@ type Account = {
   expectedBalance: number;
   balance: number;
 };
+type SupplierPeriodTotal = {
+  supplier: Supplier;
+  amount: number;
+  paymentCount: number;
+  latestPaymentAt: string;
+};
 const money = (value: number) =>
   Number(value || 0).toLocaleString("en-RW", { maximumFractionDigits: 0 });
+const localDateValue = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+};
+const paymentDateKey = (value: string | undefined) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Kigali",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value || "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+};
+const paymentDateOf = (payment: Payment) => {
+  if (payment.method !== "bank_cheque") return payment.paidAt;
+  const clearedEvent = payment.statusHistory
+    ?.filter((event) => event.status === "cleared")
+    .sort((left, right) => new Date(right.at).getTime() - new Date(left.at).getTime())[0];
+  return payment.clearedAt || clearedEvent?.at || payment.paidAt;
+};
+const orderIdOf = (value: { _id?: string } | string | undefined) =>
+  typeof value === "string" ? value : value?._id || "";
+const paymentOrderAmount = (payment: Payment, order: PO) => {
+  const allocations = payment.purchaseOrderAllocations || [];
+  if (allocations.length) {
+    return allocations
+      .filter((row) => orderIdOf(row.purchaseOrder) === order._id)
+      .reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  }
+  return payment.purchaseOrder?._id === order._id || payment.purchaseOrder?.poNumber === order.poNumber
+    ? Number(payment.amount || 0)
+    : 0;
+};
+const paymentOrderLabel = (payment: Payment) => {
+  const allocations = payment.purchaseOrderAllocations || [];
+  if (allocations.length) {
+    return allocations
+      .map((row) => {
+        const order = typeof row.purchaseOrder === "string" ? undefined : row.purchaseOrder;
+        return `${order?.poNumber || "Purchase order"} · ${money(Number(row.amount || 0))}`;
+      })
+      .join(", ");
+  }
+  return payment.purchaseOrder?.poNumber || payment.openingPayable?.openingNumber || "Opening payable";
+};
 const parseMoneyInput = (value: string) =>
   Number(value.replace(/[^0-9.-]/g, ""));
 const statusStyle = (status: string) =>
@@ -119,18 +182,26 @@ export default function SupplierPaymentsPage() {
   const [selectedSupplierAccount, setSelectedSupplierAccount] =
     useState<Account | null>(null);
   const [error, setError] = useState("");
+  const [paymentError, setPaymentError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [settlementSearch, setSettlementSearch] = useState("");
   const [settlementStatus, setSettlementStatus] = useState("all");
   const [workspaceView, setWorkspaceView] = useState<
-    "accounts" | "settlements" | "openings"
+    "accounts" | "settlements" | "openings" | "payment-report"
   >("accounts");
   const [statementFrom, setStatementFrom] = useState("");
   const [statementTo, setStatementTo] = useState(
     new Date().toISOString().slice(0, 10),
   );
+  const [paymentsFrom, setPaymentsFrom] = useState(() => {
+    const today = new Date();
+    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [paymentsTo, setPaymentsTo] = useState(() => localDateValue(new Date()));
   const [form, setForm] = useState(emptyPayment());
+  const [orderAllocationAmounts, setOrderAllocationAmounts] = useState<Record<string, string>>({});
+  const [allocationTarget, setAllocationTarget] = useState("");
   const [openingForm, setOpeningForm] = useState({
     supplier: "",
     amount: "",
@@ -178,10 +249,9 @@ export default function SupplierPaymentsPage() {
       .filter(
         (item) =>
           reservesPayable(item) &&
-          (item.purchaseOrder?._id === order._id ||
-            item.purchaseOrder?.poNumber === order.poNumber),
+          paymentOrderAmount(item, order) > 0,
       )
-      .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      .reduce((sum, item) => sum + paymentOrderAmount(item, order), 0);
     return Math.max(0, Number(order.receivedTotal ?? order.total ?? 0) - committed);
   };
   const openingBalance = (opening: Opening) => {
@@ -206,13 +276,22 @@ export default function SupplierPaymentsPage() {
           typeof item.supplier !== "string" &&
           item.supplier._id === form.supplier,
       )
-    : unpaidOrders;
+    : [];
   const selectableOpenings = form.supplier
     ? unpaidOpenings.filter((item) => item.supplier?._id === form.supplier)
-    : unpaidOpenings;
-  const selectedOrder = orders.find((item) => item._id === form.purchaseOrder);
+    : [];
   const selectedOpening = openings.find(
     (item) => item._id === form.openingPayable,
+  );
+  const selectedOrderAllocations = Object.entries(orderAllocationAmounts)
+    .map(([orderId, value]) => ({
+      order: orders.find((item) => item._id === orderId),
+      amount: parseMoneyInput(value),
+    }))
+    .filter((item): item is { order: PO; amount: number } => Boolean(item.order));
+  const orderAllocationTotal = selectedOrderAllocations.reduce(
+    (sum, item) => sum + (Number.isFinite(item.amount) ? item.amount : 0),
+    0,
   );
   const filteredPayments = useMemo(
     () =>
@@ -222,7 +301,7 @@ export default function SupplierPaymentsPage() {
             ? item.chequeStatus || "cleared"
             : "cleared";
         const text =
-          `${item.paymentNumber} ${item.chequeNumber || ""} ${item.supplier?.name || ""} ${item.purchaseOrder?.poNumber || ""} ${item.openingPayable?.openingNumber || ""}`.toLowerCase();
+          `${item.paymentNumber} ${item.chequeNumber || ""} ${item.supplier?.name || ""} ${paymentOrderLabel(item)}`.toLowerCase();
         return (
           (settlementStatus === "all" || status === settlementStatus) &&
           text.includes(settlementSearch.trim().toLowerCase())
@@ -248,44 +327,125 @@ export default function SupplierPaymentsPage() {
         ),
     [accounts],
   );
-  const balance = selectedOrder
-    ? purchaseOrderBalance(selectedOrder)
+  const paymentPeriodInvalid = Boolean(
+    paymentsFrom && paymentsTo && paymentsFrom > paymentsTo,
+  );
+  const supplierPeriodTotals = useMemo<SupplierPeriodTotal[]>(() => {
+    if (paymentPeriodInvalid) return [];
+    const totals = new Map<string, SupplierPeriodTotal>();
+    for (const payment of payments) {
+      const status = payment.chequeStatus || "cleared";
+      if (status !== "cleared") continue;
+      const supplier = payment.supplier;
+      if (!supplier || typeof supplier === "string") continue;
+      const date = paymentDateOf(payment);
+      const dateKey = paymentDateKey(date);
+      if (!dateKey || (paymentsFrom && dateKey < paymentsFrom) || (paymentsTo && dateKey > paymentsTo)) continue;
+      const current = totals.get(supplier._id) || {
+        supplier,
+        amount: 0,
+        paymentCount: 0,
+        latestPaymentAt: date,
+      };
+      current.amount += Number(payment.amount || 0);
+      current.paymentCount += 1;
+      if (new Date(date).getTime() > new Date(current.latestPaymentAt).getTime()) {
+        current.latestPaymentAt = date;
+      }
+      totals.set(supplier._id, current);
+    }
+    return [...totals.values()].sort(
+      (left, right) => right.amount - left.amount || left.supplier.name.localeCompare(right.supplier.name),
+    );
+  }, [payments, paymentsFrom, paymentsTo, paymentPeriodInvalid]);
+  const periodPaidTotal = supplierPeriodTotals.reduce((sum, item) => sum + item.amount, 0);
+  const periodPaymentCount = supplierPeriodTotals.reduce((sum, item) => sum + item.paymentCount, 0);
+  const balance = selectedOrderAllocations.length
+    ? selectedOrderAllocations.reduce((sum, item) => sum + purchaseOrderBalance(item.order), 0)
     : selectedOpening
       ? openingBalance(selectedOpening)
       : 0;
+  const distributeAcrossOldestOrders = () => {
+    const requested = parseMoneyInput(allocationTarget);
+    const selected = Object.keys(orderAllocationAmounts)
+      .map((id) => orders.find((item) => item._id === id))
+      .filter((item): item is PO => Boolean(item))
+      .sort((left, right) => new Date(left.orderDate || left.createdAt || 0).getTime() - new Date(right.orderDate || right.createdAt || 0).getTime());
+    const selectedBalance = selected.reduce((sum, item) => sum + purchaseOrderBalance(item), 0);
+    if (!Number.isFinite(requested) || requested <= 0) return setPaymentError("Enter the cheque amount to allocate.");
+    if (!selected.length) return setPaymentError("Select the purchase orders to include first.");
+    if (requested > selectedBalance + 0.0001) return setPaymentError(`Selected orders have only ${money(selectedBalance)} RWF available.`);
+    let remaining = requested;
+    const next: Record<string, string> = {};
+    for (const order of selected) {
+      const amount = Math.min(purchaseOrderBalance(order), remaining);
+      if (amount > 0.0001) next[order._id] = String(Number(amount.toFixed(2)));
+      remaining = Number((remaining - amount).toFixed(2));
+      if (remaining <= 0.0001) break;
+    }
+    setOrderAllocationAmounts(next);
+    setPaymentError("");
+  };
   const submitPayment = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving) return;
-    if (!form.supplier || (!form.purchaseOrder && !form.openingPayable))
-      return setError("Select a purchase order or an opening payable.");
-    const settlementAmount = parseMoneyInput(form.amount);
+    const selectedOrderIds = Object.keys(orderAllocationAmounts);
+    const hasOrderAllocations = selectedOrderIds.length > 0;
+    if (!form.supplier || (!hasOrderAllocations && !form.openingPayable))
+      return setPaymentError("Select a supplier and at least one purchase order or an opening payable.");
+    if (hasOrderAllocations && form.openingPayable)
+      return setPaymentError("Settle purchase orders or an opening payable in one payment, not both.");
+    if (hasOrderAllocations) {
+      const invalidAllocation = selectedOrderAllocations.find((item) =>
+        !Number.isFinite(item.amount) || item.amount <= 0 || item.amount > purchaseOrderBalance(item.order) + 0.0001,
+      );
+      if (invalidAllocation) return setPaymentError(`Enter an allocation up to ${money(purchaseOrderBalance(invalidAllocation.order))} RWF for ${invalidAllocation.order.poNumber}.`);
+    }
+    const settlementAmount = hasOrderAllocations ? orderAllocationTotal : parseMoneyInput(form.amount);
     if (
       !Number.isFinite(settlementAmount) ||
       settlementAmount <= 0 ||
       settlementAmount > balance + 0.0001
     )
-      return setError(`Enter an amount between 1 and ${money(balance)} RWF.`);
+      return setPaymentError(`Enter an amount between 1 and ${money(balance)} RWF.`);
     const isCheque = form.method === "bank_cheque";
+    const allocationSummary = selectedOrderAllocations
+      .map((item) => `${item.order.poNumber}: ${money(item.amount)} RWF`)
+      .join(", ");
     if (
       !(await confirm({
         title: isCheque ? "Issue supplier cheque" : "Record supplier payment",
         description: isCheque
-          ? `Register cheque ${form.chequeNumber || ""} for ${money(settlementAmount)} RWF? The payable will remain outstanding until the cheque clears.`
-          : `Record a cleared supplier payment of ${money(settlementAmount)} RWF?`,
+          ? `Register cheque ${form.chequeNumber || ""} for ${money(settlementAmount)} RWF${hasOrderAllocations ? ` across ${selectedOrderAllocations.length} orders (${allocationSummary})` : ""}? The payable will remain outstanding until the cheque clears.`
+          : `Record a cleared supplier payment of ${money(settlementAmount)} RWF${hasOrderAllocations ? ` across ${selectedOrderAllocations.length} orders (${allocationSummary})` : ""}?`,
         confirmLabel: isCheque ? "Issue cheque" : "Record payment",
         tone: "warning",
       }))
     )
       return;
     setSaving(true);
-    setError("");
+    setPaymentError("");
     try {
       await api.post("/supplier-payments", {
-        ...form,
+        supplier: form.supplier,
+        ...(hasOrderAllocations
+          ? { purchaseOrderAllocations: selectedOrderAllocations.map(({ order, amount }) => ({ purchaseOrder: order._id, amount })) }
+          : { openingPayable: form.openingPayable }),
         amount: settlementAmount,
+        method: form.method,
+        treasuryAccount: form.treasuryAccount,
+        chequeNumber: form.chequeNumber,
+        bankName: form.bankName,
+        chequeDate: form.chequeDate,
+        reference: form.reference,
+        paidAt: form.paidAt,
+        notes: form.notes,
       });
       setPaymentOpen(false);
       setForm(emptyPayment());
+      setOrderAllocationAmounts({});
+      setAllocationTarget("");
+      setPaymentError("");
       await load();
       toast(
         isCheque
@@ -294,7 +454,7 @@ export default function SupplierPaymentsPage() {
         "success",
       );
     } catch (cause) {
-      setError(
+      setPaymentError(
         cause instanceof Error
           ? cause.message
           : "Could not record supplier settlement.",
@@ -313,7 +473,7 @@ export default function SupplierPaymentsPage() {
       !(await confirm({
         title: `${status[0].toUpperCase()}${status.slice(1)} cheque`,
         description: clears
-          ? `Confirm that cheque ${payment.chequeNumber} cleared the bank? This will reduce the supplier payable by ${money(payment.amount)} RWF.`
+          ? `Confirm that cheque ${payment.chequeNumber} cleared the bank? This will reduce the supplier payable by ${money(payment.amount)} RWF${payment.purchaseOrderAllocations?.length ? ` across ${payment.purchaseOrderAllocations.length} purchase orders` : ""}.`
           : `Mark cheque ${payment.chequeNumber} as ${status}?`,
         confirmLabel: `Mark ${status}`,
         tone:
@@ -425,6 +585,36 @@ export default function SupplierPaymentsPage() {
       notes:
         "Pending cheques are disclosed separately and reduce the expected balance only after bank clearance.",
     });
+  const printSupplierPaymentsByPeriod = () => {
+    if (paymentPeriodInvalid) {
+      toast("The start date must be on or before the end date.", "error");
+      return;
+    }
+    const from = paymentsFrom || "All dates";
+    const to = paymentsTo || "All dates";
+    printCanaDocument({
+      title: "Supplier payments by period",
+      reference: `SPP-${(paymentsFrom || "ALL").replaceAll("-", "")}-${(paymentsTo || "ALL").replaceAll("-", "")}`,
+      status: "Cleared payments",
+      details: [
+        { label: "Period", value: `${from} to ${to}` },
+        { label: "Suppliers paid", value: supplierPeriodTotals.length },
+        { label: "Payment transactions", value: periodPaymentCount },
+        { label: "Total paid", value: `${money(periodPaidTotal)} RWF` },
+      ],
+      table: {
+        headers: ["No.", "Supplier", "Payments", "Latest payment", "Amount paid (RWF)"],
+        rows: supplierPeriodTotals.map((item, index) => [
+          index + 1,
+          `${item.supplier.name}${item.supplier.code ? ` · ${item.supplier.code}` : ""}`,
+          item.paymentCount,
+          new Date(item.latestPaymentAt).toLocaleDateString("en-RW", { timeZone: "Africa/Kigali" }),
+          money(item.amount),
+        ]),
+      },
+      notes: "Only payments recorded as cleared are included. Issued, due, deposited, bounced and cancelled cheques are excluded until payment is cleared.",
+    });
+  };
   const printSupplierStatement = (account: Account) => {
     const supplierId = account.supplier._id;
     const entries = [
@@ -594,6 +784,10 @@ export default function SupplierPaymentsPage() {
           <button
             onClick={() => {
               setWorkspaceView("settlements");
+              setForm(emptyPayment());
+              setOrderAllocationAmounts({});
+              setAllocationTarget("");
+              setPaymentError("");
               setPaymentOpen(true);
             }}
             className="inline-flex items-center gap-1.5 rounded-md bg-red-700 px-3 py-2 text-xs font-bold text-white hover:bg-red-800"
@@ -647,6 +841,7 @@ export default function SupplierPaymentsPage() {
         {(
           [
             ["accounts", "Supplier accounts", concernedAccounts.length],
+            ["payment-report", "Paid by period", payments.length],
             ["settlements", "Payments & cheques", payments.length],
             ["openings", "Opening payables", openings.length],
           ] as const
@@ -789,6 +984,96 @@ export default function SupplierPaymentsPage() {
           </table>
         </div>
       </section>
+      <section className={workspaceView === "payment-report" ? "overflow-hidden border border-slate-200 bg-white" : "hidden"}>
+        <div className="flex flex-col gap-3 border-b border-slate-200 px-3 py-3 xl:flex-row xl:items-end xl:justify-between">
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-slate-500">
+              Supplier payments
+            </p>
+            <h2 className="mt-0.5 text-sm font-extrabold text-slate-950">
+              Paid by period
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[9px] font-extrabold uppercase text-slate-500">
+              From
+              <input
+                type="date"
+                value={paymentsFrom}
+                max={paymentsTo || undefined}
+                onChange={(event) => setPaymentsFrom(event.target.value)}
+                className="mt-1 block rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-800"
+              />
+            </label>
+            <label className="text-[9px] font-extrabold uppercase text-slate-500">
+              To
+              <input
+                type="date"
+                value={paymentsTo}
+                min={paymentsFrom || undefined}
+                onChange={(event) => setPaymentsTo(event.target.value)}
+                className="mt-1 block rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-800"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={printSupplierPaymentsByPeriod}
+              disabled={paymentPeriodInvalid || !supplierPeriodTotals.length}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-950 px-2.5 text-[11px] font-bold text-white disabled:opacity-40"
+            >
+              <Printer size={13} /> Print report
+            </button>
+          </div>
+        </div>
+        <div className="grid gap-px border-b border-slate-200 bg-slate-200 sm:grid-cols-3">
+          <Metric label="Total paid" value={money(periodPaidTotal)} />
+          <Metric label="Suppliers paid" value={String(supplierPeriodTotals.length)} />
+          <Metric label="Cleared payments" value={String(periodPaymentCount)} />
+        </div>
+        {paymentPeriodInvalid ? (
+          <p className="px-3 py-8 text-center text-xs font-semibold text-red-700">
+            Choose a start date on or before the end date.
+          </p>
+        ) : (
+          <div className="max-h-[380px] overflow-y-auto overflow-x-hidden">
+            <table className="w-full table-fixed text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-slate-950 uppercase tracking-wide text-white">
+                <tr>
+                  <th className="w-[43%] px-3 py-2">Supplier</th>
+                  <th className="w-[17%] px-3 py-2 text-right">Payments</th>
+                  <th className="w-[20%] px-3 py-2 text-right">Last paid</th>
+                  <th className="w-[20%] px-3 py-2 text-right">Amount paid</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {supplierPeriodTotals.map((item) => (
+                  <tr key={item.supplier._id} className="hover:bg-slate-50">
+                    <td className="px-3 py-2">
+                      <p className="truncate font-bold text-slate-950">{item.supplier.name}</p>
+                      <p className="truncate text-[10px] text-slate-500">{item.supplier.code || item.supplier.phone || "Supplier"}</p>
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-700">{item.paymentCount}</td>
+                    <td className="px-3 py-2 text-right text-slate-600">
+                      {new Date(item.latestPaymentAt).toLocaleDateString("en-RW", { timeZone: "Africa/Kigali" })}
+                    </td>
+                    <td className="px-3 py-2 text-right font-extrabold text-emerald-700">{money(item.amount)}</td>
+                  </tr>
+                ))}
+                {!loading && !supplierPeriodTotals.length && (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-8 text-center text-slate-500">
+                      No cleared supplier payments in this period.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="border-t border-slate-100 px-3 py-2 text-[10px] text-slate-500">
+          This report counts cash, transfers and cleared cheques by payment date. Pending, bounced and cancelled cheques are excluded.
+        </p>
+      </section>
       <section>
         <section className={workspaceView === "settlements" ? "overflow-hidden border border-slate-200 bg-white" : "hidden"}>
           <div className="flex flex-col gap-2 border-b border-slate-200 p-2.5 lg:flex-row lg:items-center">
@@ -866,10 +1151,8 @@ export default function SupplierPaymentsPage() {
                         <p className="truncate font-semibold text-slate-800">
                           {item.supplier?.name || "Supplier"}
                         </p>
-                        <p className="truncate text-[9px] text-slate-500 sm:text-[10px]">
-                          {item.purchaseOrder?.poNumber ||
-                            item.openingPayable?.openingNumber ||
-                            "Opening payable"}
+                        <p className="truncate text-[9px] text-slate-500 sm:text-[10px]" title={paymentOrderLabel(item)}>
+                          {paymentOrderLabel(item)}
                         </p>
                       </td>
                       <td className="px-2 py-2 align-top">
@@ -1136,45 +1419,105 @@ export default function SupplierPaymentsPage() {
               </div>
               <button
                 type="button"
-                onClick={() => setPaymentOpen(false)}
+                onClick={() => { setPaymentOpen(false); setPaymentError(""); }}
                 className="rounded-lg p-2 text-slate-500"
               >
                 <X size={18} />
               </button>
             </header>
+            {paymentError && <p role="alert" className="mx-5 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">{paymentError}</p>}
             <div className="grid gap-4 p-5 sm:grid-cols-2">
-              <Field label="Purchase order">
+              <Field label="Supplier">
                 <select
-                  value={form.purchaseOrder}
-                  onChange={(e) => {
-                    const order = orders.find(
-                      (item) => item._id === e.target.value,
-                    );
-                    setForm({
-                      ...form,
-                      purchaseOrder: e.target.value,
-                      openingPayable: "",
-                      supplier:
-                        order && typeof order.supplier !== "string"
-                          ? order.supplier._id
-                          : "",
-                      amount: "",
-                    });
+                  required
+                  value={form.supplier}
+                  onChange={(event) => {
+                    setForm({ ...form, supplier: event.target.value, purchaseOrder: "", openingPayable: "", amount: "" });
+                    setOrderAllocationAmounts({});
+                    setAllocationTarget("");
+                    setPaymentError("");
                   }}
                 >
-                  <option value="">
-                    {selectableOrders.length ? "Select unpaid purchase order" : "No unpaid purchase orders"}
-                  </option>
-                  {selectableOrders.map((item) => (
-                    <option key={item._id} value={item._id}>
-                      {item.poNumber} ·{" "}
-                      {typeof item.supplier === "string"
-                        ? "Supplier"
-                        : item.supplier.name} · {money(purchaseOrderBalance(item))} RWF due
-                    </option>
+                  <option value="">Select supplier</option>
+                  {suppliers.filter((item) => item).map((item) => (
+                    <option key={item._id} value={item._id}>{item.name}{item.code ? ` · ${item.code}` : ""}</option>
                   ))}
                 </select>
               </Field>
+              <div className="sm:col-span-2">
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-extrabold text-slate-900">Purchase orders to include</p>
+                    <p className="mt-0.5 text-[10px] text-slate-500">Select received orders and assign each its share of this payment.</p>
+                  </div>
+                  {selectedOrderAllocations.length > 0 && <span className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold text-slate-700">{selectedOrderAllocations.length} selected</span>}
+                </div>
+                <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2">
+                  {!form.supplier ? (
+                    <p className="px-2 py-4 text-center text-xs text-slate-500">Select a supplier to see its received order balances.</p>
+                  ) : selectableOrders.length === 0 ? (
+                    <p className="px-2 py-4 text-center text-xs text-slate-500">No received purchase orders are available for settlement.</p>
+                  ) : selectableOrders.map((item) => {
+                    const available = purchaseOrderBalance(item);
+                    const selected = Object.prototype.hasOwnProperty.call(orderAllocationAmounts, item._id);
+                    return (
+                      <div key={item._id} className={`grid grid-cols-[auto_1fr_130px] items-center gap-2 rounded-lg border px-2.5 py-2 ${selected ? "border-red-200 bg-red-50/50" : "border-slate-100 bg-white"}`}>
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          aria-label={`Include ${item.poNumber}`}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setForm((current) => ({ ...current, openingPayable: "", amount: "" }));
+                            setOrderAllocationAmounts((current) => {
+                              const next = { ...current };
+                              if (checked) next[item._id] = String(available);
+                              else delete next[item._id];
+                              return next;
+                            });
+                            setPaymentError("");
+                          }}
+                          className="h-4 w-4 accent-red-700"
+                        />
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-bold text-slate-900">{item.poNumber}</span>
+                          <span className="block truncate text-[10px] text-slate-500">{money(available)} RWF available · {item.grnCount || 0} receipt{item.grnCount === 1 ? "" : "s"}</span>
+                        </span>
+                        <label className="min-w-0">
+                          <span className="sr-only">Allocation for {item.poNumber}</span>
+                          <input
+                            type="number"
+                            min="0.01"
+                            max={available}
+                            step="0.01"
+                            inputMode="decimal"
+                            disabled={!selected}
+                            value={selected ? orderAllocationAmounts[item._id] : ""}
+                            onChange={(event) => { setOrderAllocationAmounts((current) => ({ ...current, [item._id]: event.target.value })); setPaymentError(""); }}
+                            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-right text-xs font-bold tabular-nums disabled:bg-slate-50 disabled:text-slate-400"
+                            placeholder="Allocate RWF"
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+                {selectedOrderAllocations.length > 0 && (
+                  <>
+                    <div className="mt-2 grid grid-cols-[1fr_auto] items-end gap-2">
+                      <label className="min-w-0">
+                        <span className="mb-1 block text-[9px] font-bold uppercase tracking-wide text-slate-500">Cheque amount to allocate</span>
+                        <input type="number" min="0.01" step="0.01" inputMode="decimal" value={allocationTarget} onChange={(event) => setAllocationTarget(event.target.value)} placeholder="e.g. 2500000" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold tabular-nums" />
+                      </label>
+                      <button type="button" onClick={distributeAcrossOldestOrders} className="h-9 rounded-lg border border-slate-300 px-3 text-[10px] font-extrabold text-slate-700 hover:bg-slate-50">Allocate oldest first</button>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between rounded-lg bg-slate-950 px-3 py-2 text-white">
+                      <span className="text-[10px] font-bold uppercase tracking-wide">Payment total</span>
+                      <span className="text-sm font-black tabular-nums">{money(orderAllocationTotal)} RWF</span>
+                    </div>
+                  </>
+                )}
+              </div>
               <Field label="Or opening payable">
                 <select
                   value={form.openingPayable}
@@ -1189,6 +1532,9 @@ export default function SupplierPaymentsPage() {
                       supplier: opening?.supplier?._id || "",
                       amount: "",
                     });
+                    setOrderAllocationAmounts({});
+                    setAllocationTarget("");
+                    setPaymentError("");
                   }}
                 >
                   <option value="">
@@ -1202,12 +1548,14 @@ export default function SupplierPaymentsPage() {
                     ))}
                 </select>
               </Field>
-              {(selectedOrder || selectedOpening) && (
+              {(selectedOrderAllocations.length > 0 || selectedOpening) && (
                 <div className="rounded-xl bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">
-                  Available to settle: <strong>{money(balance)} RWF</strong>
+                  {selectedOrderAllocations.length > 0
+                    ? <>Selected-order balance available: <strong>{money(balance)} RWF</strong></>
+                    : <>Opening payable available: <strong>{money(balance)} RWF</strong></>}
                 </div>
               )}
-              <Field label="Amount (RWF)">
+              {selectedOpening && selectedOrderAllocations.length === 0 && <Field label="Amount (RWF)">
                 <div className="flex gap-2">
                   <input
                     required
@@ -1227,7 +1575,7 @@ export default function SupplierPaymentsPage() {
                     </button>
                   )}
                 </div>
-              </Field>
+              </Field>}
               <Field label="Settlement method">
                 <select
                   value={form.method}
@@ -1430,7 +1778,7 @@ function SupplierAccountDetails({
                 const state = payment.method === "bank_cheque" ? payment.chequeStatus || "issued" : "cleared";
                 return (
                   <div key={payment._id} className="grid grid-cols-[1fr_auto] gap-3 border-t border-slate-100 px-3 py-2 first:border-t-0">
-                    <span className="min-w-0"><span className="block truncate text-xs font-extrabold text-slate-950">{payment.paymentNumber}</span><span className="block truncate text-[10px] text-slate-500">{new Date(payment.paidAt).toLocaleDateString("en-RW")} · {payment.method.replaceAll("_", " ")}{payment.purchaseOrder?.poNumber ? ` · ${payment.purchaseOrder.poNumber}` : ""}</span></span>
+                    <span className="min-w-0"><span className="block truncate text-xs font-extrabold text-slate-950">{payment.paymentNumber}</span><span className="block truncate text-[10px] text-slate-500" title={paymentOrderLabel(payment)}>{new Date(payment.paidAt).toLocaleDateString("en-RW")} · {payment.method.replaceAll("_", " ")} · {paymentOrderLabel(payment)}</span></span>
                     <span className={`text-right text-xs font-black ${state === "cleared" ? "text-emerald-700" : "text-amber-700"}`}>{money(payment.amount)} RWF<span className="block text-[9px] font-medium uppercase">{state}</span></span>
                   </div>
                 );

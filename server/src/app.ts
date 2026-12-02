@@ -34,6 +34,7 @@ import proformaRoutes from "./modules/proformas/proforma.routes";
 import siteRoutes from "./modules/sites/site.routes";
 import accountingRoutes from "./modules/accounting/accounting.routes";
 import scaffoldingRoutes from "./modules/scaffolding/scaffolding.routes";
+import reportRoutes from "./modules/reports/reports.routes";
 
 const app = express();
 const api = Router();
@@ -106,6 +107,7 @@ api.use("/proformas", proformaRoutes);
 api.use("/sites", siteRoutes);
 api.use("/accounting", accountingRoutes);
 api.use("/scaffolding", scaffoldingRoutes);
+api.use("/reports", reportRoutes);
 
 // =====================================================
 // SUPPLIERS

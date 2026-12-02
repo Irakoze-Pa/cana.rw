@@ -367,7 +367,7 @@ const groups: Group[] = [
         permissions: ["finance"],
       },
       {
-        label: "General activity report",
+        label: "Activity & cash flow",
         to: "/management/general-report",
         icon: FileBarChart,
         category: "Reports",
