@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Archive, Box, Package, Plus, Search } from "lucide-react";
+import { Archive, Box, Package, Plus, Printer, Search } from "lucide-react";
 
 import ProductTable from "./ProductTable";
 import ProductModal from "./ProductModal";
 import type { Product } from "./product.types";
+import { printCanaDocument } from "@/modules/management/utils/printCanaDocument";
 
 function ProductsPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -15,6 +16,7 @@ function ProductsPage() {
   const [status, setStatus] = useState("");
   const [catalogue, setCatalogue] = useState<"paint" | "scaffold">("paint");
   const [summary, setSummary] = useState({ total: 0, active: 0, stockKg: 0 });
+  const [catalogueProducts, setCatalogueProducts] = useState<Product[]>([]);
   const [catalogueVersion, setCatalogueVersion] = useState(0);
 
   const handleAddProduct = () => {
@@ -39,8 +41,49 @@ function ProductsPage() {
   const isScaffoldCatalogue = catalogue === "scaffold";
   const switchCatalogue = (next: "paint" | "scaffold") => {
     setCatalogue(next);
+    setCatalogueProducts([]);
     setCategory("");
     setSearch("");
+  };
+  const printWholesalePriceList = () => {
+    const activeProducts = catalogueProducts.filter((product) => product.status === "Active");
+    if (!activeProducts.length) return;
+    const issueDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Kigali" }).format(new Date());
+    const money = (value: number) => Number(value || 0).toLocaleString("en-RW");
+    const packDescription = (product: Product) => {
+      const unit = String(product.unit || "").trim();
+      const lowerUnit = unit.toLowerCase();
+      const weight = Number(product.packSizeKg || 0);
+      if (!unit) return weight > 0 ? `${money(weight)} kg pack` : "Pack";
+      if (lowerUnit === "kg" || lowerUnit === "kgs") return weight > 0 ? `${money(weight)} kg pack` : "Pack";
+      if (/\d\s*kg/i.test(unit) || !weight) return unit;
+      return `${unit} · ${money(weight)} kg net`;
+    };
+
+    printCanaDocument({
+      company: "CANAN Business Group Ltd",
+      brandLine: "CANA PAINTS · WHOLESALE",
+      title: "Wholesale price list",
+      reference: `WPL-${issueDate.replaceAll("-", "")}`,
+      status: "Wholesale customer prices",
+      details: [
+        { label: "Catalogue", value: "CANA Paints" },
+        { label: "Active products", value: String(activeProducts.length) },
+        { label: "Currency", value: "RWF" },
+      ],
+      table: {
+        headers: ["Code", "Product", "Pack", "Wholesale price (RWF)"],
+        rows: activeProducts.map((product) => [
+          product.code || "—",
+          product.name,
+          packDescription(product),
+          money(product.wholesalePrice ?? product.price),
+        ]),
+      },
+      notes: "Prices are per pack and reflect the current wholesale price in the CANA Paints catalogue. Contact CANA Paints for a current quotation and product availability.",
+      orientation: "portrait",
+      theme: "corporate",
+    });
   };
 
   return (
@@ -48,7 +91,10 @@ function ProductsPage() {
       <header className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div className="max-w-2xl"><p className="cana-section-kicker text-red-700">Commercial catalogue</p><h1 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">{isScaffoldCatalogue ? "Scaffolding equipment" : "Paint products & finished stock"}</h1><p className="mt-2 text-sm leading-6 text-slate-500">{isScaffoldCatalogue ? "Manage scaffolding as separate equipment, counted in pieces for sale, hire and store transfer." : "Maintain saleable paint products, customer pack labels, commercial prices, and finished-goods quantities in kilograms."}</p></div>
-          <button type="button" onClick={handleAddProduct} className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800"><Plus size={17} /> {isScaffoldCatalogue ? "Add equipment" : "Add paint product"}</button>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {!isScaffoldCatalogue && <button type="button" onClick={printWholesalePriceList} disabled={!catalogueProducts.some((product) => product.status === "Active")} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"><Printer size={16} /> Print wholesale list</button>}
+            <button type="button" onClick={handleAddProduct} className="inline-flex items-center justify-center gap-2 rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-slate-800"><Plus size={17} /> {isScaffoldCatalogue ? "Add equipment" : "Add paint product"}</button>
+          </div>
         </div>
         <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4"><button type="button" onClick={() => switchCatalogue("paint")} className={`rounded-lg px-4 py-2 text-sm font-bold transition ${!isScaffoldCatalogue ? "bg-slate-950 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>Paint products</button><button type="button" onClick={() => switchCatalogue("scaffold")} className={`rounded-lg px-4 py-2 text-sm font-bold transition ${isScaffoldCatalogue ? "bg-slate-950 text-white" : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>Scaffolding equipment</button></div>
         <div className="mt-4 grid gap-3 sm:grid-cols-3"><Metric label={isScaffoldCatalogue ? "Equipment items" : "Paint products"} value={summary.total} icon={Box} /><Metric label={isScaffoldCatalogue ? "Available equipment" : "Active for sale"} value={summary.active} icon={Package} /><Metric label={isScaffoldCatalogue ? "Equipment stock" : "Finished stock"} value={`${summary.stockKg.toLocaleString()} ${isScaffoldCatalogue ? "pcs" : "kg"}`} icon={Archive} /></div>
@@ -103,6 +149,7 @@ function ProductsPage() {
         status={status}
         catalogue={catalogue}
         onSummary={setSummary}
+        onProducts={setCatalogueProducts}
         refreshToken={catalogueVersion}
       />
 

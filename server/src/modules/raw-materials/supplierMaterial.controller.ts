@@ -11,7 +11,11 @@ const message = (error: unknown) =>
 const populate = (query: ReturnType<typeof SupplierMaterial.find>) =>
   query
     .populate("supplier", "name code status")
-    .populate("rawMaterial", "name code unit category packSizes status");
+    .populate({
+      path: "rawMaterial",
+      select: "name code unit category packSizes status appliesToProduct",
+      populate: { path: "appliesToProduct", select: "name code" },
+    });
 
 const isObjectId = (value: unknown): value is string =>
   typeof value === "string" && mongoose.Types.ObjectId.isValid(value);

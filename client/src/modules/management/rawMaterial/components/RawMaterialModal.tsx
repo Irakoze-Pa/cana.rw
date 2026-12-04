@@ -5,8 +5,9 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { authenticatedFetch } from "@/services/api";
 
-import type { RawMaterial } from "../types/rawMaterial.types";
+import type { ProductSummary, RawMaterial } from "../types/rawMaterial.types";
 
 import {
   createRawMaterial,
@@ -28,8 +29,11 @@ interface FormData {
   quantity: string;
   minimumStock: string;
   costPerUnit: string;
+  appliesToProduct: string;
   status: "Active" | "Inactive";
 }
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
 const initialForm: FormData = {
   name: "",
@@ -39,6 +43,7 @@ const initialForm: FormData = {
   quantity: "0",
   minimumStock: "0",
   costPerUnit: "0",
+  appliesToProduct: "",
   status: "Active",
 };
 
@@ -54,11 +59,30 @@ function RawMaterialModal({
 
   const [formData, setFormData] =
     useState<FormData>(initialForm);
+  const [products, setProducts] = useState<ProductSummary[]>([]);
 
   const isEditMode = Boolean(material);
   const hasRecordedStock =
     Number(material?.quantity ?? 0) > 0 ||
     Number(material?.reservedQuantity ?? 0) > 0;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const loadProducts = async () => {
+      try {
+        const response = await authenticatedFetch(`${API_BASE_URL}/products`);
+        if (!response.ok) throw new Error("Could not load finished products.");
+        const result = await response.json();
+        const data = Array.isArray(result?.data) ? result.data : Array.isArray(result) ? result : [];
+        if (!cancelled) setProducts(data.filter((product: ProductSummary) => product.status !== "Inactive"));
+      } catch (cause) {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load finished products.");
+      }
+    };
+    void loadProducts();
+    return () => { cancelled = true; };
+  }, [isOpen]);
 
   // =====================================================
   // LOAD MATERIAL WHEN EDITING
@@ -93,6 +117,10 @@ function RawMaterialModal({
           material.costPerUnit !== undefined
             ? String(material.costPerUnit)
             : "0",
+
+        appliesToProduct: typeof material.appliesToProduct === "string"
+          ? material.appliesToProduct
+          : material.appliesToProduct?._id || "",
 
         status:
           material.status ?? "Active",
@@ -130,6 +158,23 @@ function RawMaterialModal({
         const unit = /sticker|label/.test(normalized) ? "pcs" : prev.unit;
         return { ...prev, name: value, category, unit };
       }
+      if (name === "name" && /sticker|label/i.test(value)) {
+        const category = /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(prev.category)
+          ? prev.category
+          : "Packaging · Labels & branding";
+        return { ...prev, name: value, category, unit: "pcs" };
+      }
+      if (name === "category" && value === "Packaging · Labels & branding") {
+        return { ...prev, category: value, name: prev.name || "Sticker", unit: "pcs" };
+      }
+      if (name === "appliesToProduct") {
+        const product = products.find((item) => item._id === value);
+        const currentName = prev.name.trim();
+        const nextName = product && /^stickers?(?:\s*[·-]\s*.*)?$/i.test(currentName)
+          ? `Sticker · ${product.name}`
+          : prev.name;
+        return { ...prev, appliesToProduct: value, name: nextName };
+      }
       return { ...prev, [name]: value };
     });
   };
@@ -145,6 +190,15 @@ function RawMaterialModal({
 
     if (!formData.category) {
       return "Please select a category.";
+    }
+
+    if (
+      !isEditMode &&
+      /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(formData.category) &&
+      /sticker|label/i.test(formData.name) &&
+      !formData.appliesToProduct
+    ) {
+      return "Choose the product for this sticker so its stock and cost stay separate.";
     }
 
     if (!formData.unit) {
@@ -242,6 +296,8 @@ function RawMaterialModal({
         // Only opening stock needs an initial valuation. After creation the
         // inventory weighted-average cost is updated by actual receipts.
         ...(!isEditMode ? { costPerUnit: quantity > 0 ? costPerUnit : 0 } : {}),
+
+        appliesToProduct: formData.appliesToProduct || null,
 
         status:
           formData.status,
@@ -545,6 +601,30 @@ function RawMaterialModal({
                   </optgroup>
                 </select>
               </div>
+
+              {/^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(formData.category) && (
+                <div className="md:col-span-2">
+                  <label htmlFor="appliesToProduct" className="mb-2 block text-sm font-semibold text-gray-700">
+                    Sticker for product
+                  </label>
+                  <select
+                    id="appliesToProduct"
+                    name="appliesToProduct"
+                    value={formData.appliesToProduct}
+                    onChange={handleChange}
+                    disabled={loading}
+                    className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100 disabled:bg-gray-50"
+                  >
+                    <option value="">{isEditMode ? "Shared / legacy sticker" : "Select finished product"}</option>
+                    {products.map((product) => (
+                      <option key={product._id} value={product._id}>{product.name}{product.code ? ` · ${product.code}` : ""}</option>
+                    ))}
+                  </select>
+                  <p className="mt-1.5 text-xs text-gray-500">
+                    Product-linked stickers get their own supplier offers, stock balance, and production cost. Keep existing shared stock unchanged until it is physically counted and adjusted.
+                  </p>
+                </div>
+              )}
 
               {/* ================================================= */}
               {/* UNIT */}

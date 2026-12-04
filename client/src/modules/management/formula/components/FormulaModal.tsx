@@ -391,33 +391,65 @@ export default function FormulaModal({
     const packSize = Number(selectedFormulaProduct?.packSizeKg || 0);
     return packSize > 0 ? Math.round(Number(batchSize || 0) / packSize) : 0;
   }, [batchSize, outputs, selectedFormulaProduct]);
-  const automaticPackagingNames = useMemo(() => {
-    const productName = String(selectedFormulaProduct?.name || "").toLowerCase();
-    if (!productName) return [];
-    if (productName.includes("plaster")) return ["Imifuka"];
-    if (productName.includes("wood glue")) return ["Utudobo"];
-    return ["Indobo", "Stickers"];
-  }, [selectedFormulaProduct]);
   const packagingMaterialIds = useMemo(
     () => new Set(rawMaterials
-      .filter((material) => ["imifuka", "utudobo", "indobo", "stickers"].includes(material.name.trim().toLowerCase()))
+      .filter((material) => ["imifuka", "utudobo", "indobo", "stickers"].includes(material.name.trim().toLowerCase()) ||
+        (/^Packaging\b/i.test(material.category || "") && /sticker|label/i.test(material.name)))
       .map((material) => material._id)),
     [rawMaterials],
   );
+  const automaticPackaging = useMemo(() => {
+    const plannedOutputs = outputs.length > 0
+      ? outputs.filter((output) => output.product && Number(output.packs) > 0)
+          .map((output) => ({ productId: output.product, packs: Number(output.packs) }))
+      : product && formulaPackCount > 0
+        ? [{ productId: product, packs: formulaPackCount }]
+        : [];
+    const byMaterial = new Map<string, { material: RawMaterial; quantity: number; appliesToProduct: string }>();
+    const missingStickerProducts = new Set<string>();
+    const productIdOf = (material: RawMaterial) => typeof material.appliesToProduct === "string"
+      ? material.appliesToProduct
+      : material.appliesToProduct?._id || "";
+
+    plannedOutputs.forEach((output) => {
+      const outputProduct = products.find((item) => item._id === output.productId);
+      if (!outputProduct) return;
+      const productName = outputProduct.name.toLowerCase();
+      const requiredNames = productName.includes("plaster")
+        ? ["Imifuka"]
+        : productName.includes("wood glue")
+          ? ["Utudobo"]
+          : ["Indobo"];
+      requiredNames.forEach((name) => {
+        const material = rawMaterials.find((item) => item.status === "Active" && item.name.trim().toLowerCase() === name.toLowerCase() && !productIdOf(item));
+        if (!material) return;
+        const current = byMaterial.get(material._id);
+        byMaterial.set(material._id, { material, quantity: Number(current?.quantity || 0) + output.packs, appliesToProduct: "" });
+      });
+
+      const sticker = rawMaterials.find((item) => item.status === "Active" &&
+        /^Packaging\b/i.test(item.category || "") && /sticker|label/i.test(item.name) && productIdOf(item) === output.productId);
+      if (sticker) {
+        const current = byMaterial.get(sticker._id);
+        byMaterial.set(sticker._id, {
+          material: sticker,
+          quantity: Number(current?.quantity || 0) + output.packs,
+          appliesToProduct: output.productId,
+        });
+      } else missingStickerProducts.add(outputProduct.name);
+    });
+    return { items: [...byMaterial.values()], missingStickerProducts: [...missingStickerProducts] };
+  }, [formulaPackCount, outputs, product, products, rawMaterials]);
 
   useEffect(() => {
-    if (!product || formulaPackCount <= 0 || automaticPackagingNames.length === 0) return;
-    const packagingMaterials = automaticPackagingNames
-      .map((packagingName) => rawMaterials.find((material) => material.name.trim().toLowerCase() === packagingName.toLowerCase()))
-      .filter((material): material is RawMaterial => Boolean(material));
-    if (packagingMaterials.length !== automaticPackagingNames.length) return;
+    if (!product) return;
     setItems((previous) => {
       const productionItems = previous.filter((item) => !packagingMaterialIds.has(item.rawMaterial));
-      const packagingItems: FormulaItemForm[] = packagingMaterials.map((material) => ({
+      const packagingItems: FormulaItemForm[] = automaticPackaging.items.map(({ material, quantity, appliesToProduct }) => ({
         rawMaterial: material._id,
-        appliesToProduct: "",
-        quantity: formulaPackCount,
-        unit: "pcs",
+        appliesToProduct,
+        quantity,
+        unit: material.unit || "pcs",
         wastePercentage: 0,
         notes: `Automatic packaging · 1 ${material.name} per finished pack`,
       }));
@@ -425,7 +457,7 @@ export default function FormulaModal({
       const signature = (values: FormulaItemForm[]) => values.map((item) => `${item.rawMaterial}:${item.quantity}:${item.unit}:${item.appliesToProduct}`).join("|");
       return signature(previous) === signature(next) ? previous : next;
     });
-  }, [automaticPackagingNames, formulaPackCount, packagingMaterialIds, product, rawMaterials]);
+  }, [automaticPackaging, packagingMaterialIds, product]);
 
   const enableSharedOutputs = () => {
     const selected = products.find((item) => item._id === product);
@@ -953,7 +985,7 @@ export default function FormulaModal({
                           )
                         )}
                     </select>
-                  </div> : <div className="lg:col-span-2">
+      </div> : <div className="lg:col-span-2">
                     <label className="text-xs font-semibold text-gray-600">Formula type</label>
                     <div className="mt-1.5 flex h-11 items-center rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm font-semibold text-gray-800">
                       Shared mixture · primary product follows the first output
@@ -1140,22 +1172,27 @@ export default function FormulaModal({
                   )}
                 </div>
 
-                {product && formulaPackCount > 0 && automaticPackagingNames.length > 0 && (
+                {(automaticPackaging.items.length > 0 || automaticPackaging.missingStickerProducts.length > 0) && (
                   <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex items-start gap-3">
                       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-slate-950 text-white"><PackageCheck size={17}/></span>
                       <div>
                         <h3 className="text-sm font-bold text-slate-950">Automatic packaging</h3>
-                        <p className="mt-0.5 text-xs text-slate-500">One packaging item is required for every finished pack.</p>
+                        <p className="mt-0.5 text-xs text-slate-500">Sticker stock and cost follow the finished product; other packaging is shared where applicable.</p>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {automaticPackagingNames.map((packagingName) => (
-                        <span key={packagingName} className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800">
-                          {formulaPackCount.toLocaleString()} {packagingName}
+                      {automaticPackaging.items.map(({ material, quantity }) => (
+                        <span key={material._id} className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800">
+                          {quantity.toLocaleString()} {material.name}
                         </span>
                       ))}
                     </div>
+                    {automaticPackaging.missingStickerProducts.length > 0 && (
+                      <div className="basis-full rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <p>No active product sticker is set up for {automaticPackaging.missingStickerProducts.join(", ")}. Add a product-linked sticker in Materials Setup before saving this formula.</p>
+                      </div>
+                    )}
                   </div>
                 )}
 

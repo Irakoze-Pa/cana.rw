@@ -26,6 +26,9 @@ export interface IRawMaterial extends Document {
   /** Legacy/default supplier reference only. Approved suppliers belong in SupplierMaterial offers. */
   supplier?: mongoose.Types.ObjectId;
 
+  /** Finished product whose label/sticker this stock item belongs to. */
+  appliesToProduct?: mongoose.Types.ObjectId;
+
   status: "Active" | "Inactive";
 
   createdAt: Date;
@@ -157,6 +160,12 @@ const rawMaterialSchema =
         ref: "Supplier",
       },
 
+      appliesToProduct: {
+        type: Schema.Types.ObjectId,
+        ref: "Product",
+        default: undefined,
+      },
+
       // =====================================================
       // STATUS
       // =====================================================
@@ -189,6 +198,10 @@ rawMaterialSchema.index({
 
 rawMaterialSchema.index({
   supplier: 1,
+});
+
+rawMaterialSchema.index({
+  appliesToProduct: 1,
 });
 
 rawMaterialSchema.index({

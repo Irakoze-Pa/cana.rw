@@ -8,7 +8,8 @@ import FinishedGoodsStoreBalance from "../../finishedGoods/storeBalance.model";
 import InventoryTransaction from "../../inventory/inventoryTransaction.model";
 import { resolveCurrentMaterialPrices } from "../../raw-materials/materialPrice.service";
 import RawMaterialLot from "../../raw-materials/rawMaterialLot.model";
-import { getPackagingMaterialsForProduct } from "../productionPackaging.service";
+import RawMaterial from "../../raw-materials/rawMaterial.model";
+import { isProductionPackagingMaterial } from "../productionPackaging.service";
 import RawMaterialConsumption from "../materialConsumption/materialConsumption.model";
 import {
   completeMaterialConsumption,
@@ -111,8 +112,16 @@ async function snapshotCompletedBatchCost(
       ? Number(batch.actualQuantity || 0) / Number(product?.packSizeKg || 1)
       : 0;
   const finishedPackCount = Math.max(0, Math.round(rawPackCount));
-  const packaging = await getPackagingMaterialsForProduct(String(product?.name || batch.productName || ""));
-  const packagingMaterialIds = packaging.required.map((item: any) => String(item._id));
+  const formulaSnapshot: any[] = Array.isArray(batch.formulaSnapshot) ? batch.formulaSnapshot : [];
+  const formulaMaterialIds = [...new Set(formulaSnapshot.map((item: any) =>
+    String(item.rawMaterial?._id || item.rawMaterial),
+  ))].filter((id) => mongoose.Types.ObjectId.isValid(id));
+  const packagingMaterials = await RawMaterial.find({ _id: { $in: formulaMaterialIds } })
+    .select("name category")
+    .lean();
+  const packagingMaterialIds = packagingMaterials
+    .filter((material: any) => isProductionPackagingMaterial(material))
+    .map((material: any) => String(material._id));
   const packagingMaterialIdSet = new Set(packagingMaterialIds);
   const materialIds = [...new Set([...movementMaterialIds, ...packagingMaterialIds])];
   const transactionDates = transactions
@@ -157,6 +166,24 @@ async function snapshotCompletedBatchCost(
       .filter((item: any) => item.appliesToProduct)
       .map((item: any) => [String(item.rawMaterial?._id || item.rawMaterial), String(item.appliesToProduct?._id || item.appliesToProduct)]),
   );
+  const outputPacksByProduct = new Map<string, number>();
+  batchOutputs.forEach((output: any) => {
+    const outputProductId = String(output.product?._id || output.product || "");
+    const packSize = Number(output.packSizeKg || 0);
+    const packs = Number(output.actualPacks || (packSize > 0
+      ? Number(output.actualQuantity || output.plannedQuantity || 0) / packSize
+      : 0));
+    if (outputProductId) outputPacksByProduct.set(outputProductId, Math.max(0, packs));
+  });
+  if (!batchOutputs.length && batch.product) {
+    outputPacksByProduct.set(String(batch.product?._id || batch.product), finishedPackCount);
+  }
+  const packagingQuantityByMaterial = (rawMaterialId: string) => {
+    const targetProductId = targetByRawMaterial.get(rawMaterialId);
+    return targetProductId
+      ? Number(outputPacksByProduct.get(targetProductId) || 0)
+      : finishedPackCount;
+  };
   const fallbackMaterials = new Set<string>();
   const netQuantityByRawMaterial = new Map<string, number>();
   const netValueByRawMaterial = new Map<string, number>();
@@ -176,7 +203,7 @@ async function snapshotCompletedBatchCost(
   const missingPrices = materialIds.filter((id) => {
     const isPackaging = packagingMaterialIdSet.has(id);
     const issuedQuantity = Math.max(0, Number(netQuantityByRawMaterial.get(id) || 0));
-    const costQuantity = isPackaging ? finishedPackCount : issuedQuantity;
+    const costQuantity = isPackaging ? packagingQuantityByMaterial(id) : issuedQuantity;
     if (costQuantity <= 0) return false;
     const issuedValue = Math.max(0, Number(netValueByRawMaterial.get(id) || 0));
     const issuedPrice = issuedQuantity > 0 && issuedValue > 0 ? issuedValue / issuedQuantity : 0;
@@ -202,7 +229,7 @@ async function snapshotCompletedBatchCost(
       const issuedUnitPrice = issuedQuantity > 0 && issuedValue > 0
         ? issuedValue / issuedQuantity
         : 0;
-      const quantity = isPackaging ? finishedPackCount : issuedQuantity;
+      const quantity = isPackaging ? packagingQuantityByMaterial(id) : issuedQuantity;
       const pricing = pricingByMaterial.get(id);
       const historical = historicalPriceByMaterial.get(id);
       const transaction = transactionSnapshotByRawMaterial.get(id);
@@ -272,11 +299,11 @@ async function snapshotCompletedBatchCost(
   })
     .sort({ version: -1, updatedAt: -1, _id: -1 })
     .select("name code version batchSize laborCost energyCost otherCost items outputs")
-    .populate("items.rawMaterial", "name code unit status")
+    .populate("items.rawMaterial", "name code unit status category")
     .lean()
     || await Formula.findById(batch.formula)
       .select("name code version batchSize laborCost energyCost otherCost items outputs")
-      .populate("items.rawMaterial", "name code unit status")
+      .populate("items.rawMaterial", "name code unit status category")
       .lean();
   // Production orders are legacy. Current costing is owned by the formula
   // attached to the batch, and its overhead values apply once per batch.
@@ -300,9 +327,12 @@ async function snapshotCompletedBatchCost(
   const currentMaterialCostLines = currentFormulaItems.map((item: any) => {
     const rawMaterialId = String(item.rawMaterial?._id || item.rawMaterial);
     const price = currentFormulaPrices.get(rawMaterialId);
-    const quantity = Number(item.quantity || 0)
-      * (1 + Number(item.wastePercentage || 0) / 100)
-      * formulaScale;
+    const isPackaging = isProductionPackagingMaterial(item.rawMaterial || {});
+    const quantity = isPackaging
+      ? packagingQuantityByMaterial(rawMaterialId)
+      : Number(item.quantity || 0)
+        * (1 + Number(item.wastePercentage || 0) / 100)
+        * formulaScale;
     const unitPrice = Number(price?.unitPrice || 0);
     if (!(unitPrice > 0)) {
       throw new ProductionBatchServiceError(

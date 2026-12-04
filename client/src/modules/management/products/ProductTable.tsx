@@ -15,13 +15,14 @@ type ProductTableProps = {
   status?: string;
   catalogue?: Catalogue;
   onSummary?: (summary: Summary) => void;
+  onProducts?: (products: Product[]) => void;
   refreshToken?: number;
 };
 
 const isScaffolding = (product: Product) => product.category === "Scaffolding" || /scaffold/i.test(product.name || "");
 const money = (value: number) => `${Number(value || 0).toLocaleString()} RWF`;
 
-export default function ProductTable({ onEdit, search = "", category = "", status = "", catalogue = "paint", onSummary, refreshToken = 0 }: ProductTableProps) {
+export default function ProductTable({ onEdit, search = "", category = "", status = "", catalogue = "paint", onSummary, onProducts, refreshToken = 0 }: ProductTableProps) {
   const { confirm } = useConfirmation();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -33,6 +34,7 @@ export default function ProductTable({ onEdit, search = "", category = "", statu
   const scoped = (items: Product[]) => items.filter((product) => catalogue === "scaffold" ? isScaffolding(product) : !isScaffolding(product));
   const publishSummary = (items: Product[]) => {
     const current = scoped(items);
+    onProducts?.(current);
     onSummary?.({ total: current.length, active: current.filter((product) => product.status === "Active").length, stockKg: current.reduce((sum, product) => sum + Number(product.stock || 0), 0) });
   };
   const load = async () => {

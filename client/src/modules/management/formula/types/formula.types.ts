@@ -29,6 +29,7 @@ export interface RawMaterial {
   currentPriceSource?: "supplier_offer" | "inventory_average" | "material_setup" | "unpriced";
   currentSupplier?: { _id: string; name: string; code?: string };
   currentPriceUpdatedAt?: string;
+  appliesToProduct?: string | Product | null;
   inventoryAverageCostPerUnit?: number;
   status: "Active" | "Inactive";
 }

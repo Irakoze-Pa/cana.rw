@@ -299,12 +299,10 @@ async function prepareFormulaItems(
   };
 }
 
-function validateFormulaItemTargets(items: any[], outputs: any[]) {
+function validateFormulaItemTargets(items: any[], outputs: any[], primaryProductId: string) {
   const outputIds = new Set((outputs || []).map((output) => String(output.product?._id || output.product)));
+  if (outputIds.size === 0 && primaryProductId) outputIds.add(String(primaryProductId));
   const targetedItems = (items || []).filter((item) => item.appliesToProduct);
-  if (targetedItems.length > 0 && outputIds.size < 2) {
-    throw new Error("Product-specific raw materials require a shared formula with multiple outputs.");
-  }
   targetedItems.forEach((item) => {
     if (!outputIds.has(String(item.appliesToProduct))) {
       throw new Error("A product-specific raw material must target one of the formula outputs.");
@@ -489,7 +487,7 @@ export async function createFormula(
     estimatedMaterialCost,
   } =
     await prepareFormulaItems(synchronizedPackaging.items);
-  validateFormulaItemTargets(preparedItems, preparedOutputs);
+  validateFormulaItemTargets(preparedItems, preparedOutputs, product);
 
   // ---------------------------------------------------
   // COSTS
@@ -827,7 +825,7 @@ export async function createNewFormulaVersion(
     preparedItems,
     estimatedMaterialCost,
   } = await prepareFormulaItems(synchronizedPackaging.items);
-  validateFormulaItemTargets(preparedItems, preparedOutputs);
+  validateFormulaItemTargets(preparedItems, preparedOutputs, productId);
   const estimatedTotalCost =
     estimatedMaterialCost +
     laborCost +
@@ -1445,6 +1443,7 @@ export async function updateFormula(
   validateFormulaItemTargets(
     data.items ?? formula.items,
     data.outputs ?? formula.outputs,
+    productId,
   );
 
   // ---------------------------------------------------

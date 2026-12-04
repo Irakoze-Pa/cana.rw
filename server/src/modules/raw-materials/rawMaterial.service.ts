@@ -1,3 +1,4 @@
+import mongoose from "mongoose";
 import RawMaterial from "./rawMaterial.model";
 import { createInventory } from "../inventory/inventory.service";
 import Inventory from "../inventory/inventory.model";
@@ -7,6 +8,7 @@ import SupplierMaterial from "./supplierMaterial.model";
 import Formula from "../formula/formula.model";
 import RawMaterialConsumption from "../production/materialConsumption/materialConsumption.model";
 import { resolveCurrentMaterialPrices } from "./materialPrice.service";
+import Product from "../product/product.model";
 
 export interface CreateRawMaterialData {
   name: string;
@@ -24,6 +26,8 @@ export interface CreateRawMaterialData {
   costPerUnit?: number;
 
   supplier?: string;
+
+  appliesToProduct?: string | null;
 
   status?: "Active" | "Inactive";
 }
@@ -44,6 +48,8 @@ export interface UpdateRawMaterialData {
   costPerUnit?: number;
 
   supplier?: string;
+
+  appliesToProduct?: string | null;
 
   status?: "Active" | "Inactive";
 }
@@ -81,6 +87,61 @@ const calculateAvailableQuantity = (
 };
 
 const normalizePackSizes = (sizes?: number[]) => [...new Set((sizes || []).map(Number).filter((size) => Number.isFinite(size) && size > 0))].sort((left, right) => left - right);
+
+const isStickerMaterial = (name: string, category: string) =>
+  /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(category) && /sticker|label/i.test(name);
+
+async function resolveStickerProduct(
+  productId: string | null | undefined,
+  name: string,
+  category: string,
+  requireProduct: boolean,
+) {
+  const isLabelPackaging = /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(category);
+  if (!isStickerMaterial(name, category)) {
+    if (productId && isLabelPackaging) throw new Error("Name this product-linked stock item as a sticker or label so production can identify it automatically.");
+    return undefined;
+  }
+  if (!productId) {
+    if (requireProduct) {
+      throw new Error("Select the finished product this sticker belongs to. Each product must have its own sticker stock item.");
+    }
+    return undefined;
+  }
+  if (!mongoose.Types.ObjectId.isValid(productId)) {
+    throw new Error("Select a valid finished product for this sticker.");
+  }
+  const product = await Product.findById(productId).select("name status").lean();
+  if (!product || product.status !== "Active") {
+    throw new Error("Select an active finished product for this sticker.");
+  }
+  return product;
+}
+
+async function ensureStickerProductIsUnambiguous(productId: string, excludeId?: string) {
+  const filter: Record<string, unknown> = {
+    appliesToProduct: productId,
+    category: "Packaging · Labels & branding",
+    name: /sticker|label/i,
+    status: "Active",
+  };
+  if (excludeId) filter._id = { $ne: excludeId };
+  const existing = await RawMaterial.findOne(filter).select("name code").lean();
+  if (existing) {
+    throw new Error(`An active sticker stock item is already linked to this product (${existing.name}, ${existing.code}). Edit that item or deactivate it before adding another.`);
+  }
+}
+
+function formatProductStickerName(name: string, productName: string) {
+  const trimmed = name.trim();
+  if (trimmed.toLowerCase().includes(productName.toLowerCase())) return trimmed;
+  const label = /^stickers?$/i.test(trimmed)
+    ? "Sticker"
+    : /^stickers?\s*[·-]/i.test(trimmed)
+      ? trimmed.split(/[·-]/, 1)[0].trim()
+      : trimmed;
+  return `${label} · ${productName}`;
+}
 
 /** Repairs legacy balances so the material master always obeys: available = current - reserved. */
 const reconcileAvailableQuantities = async () => {
@@ -148,6 +209,19 @@ export const createRawMaterial = async (
   }, 0) + 1;
   const code = requestedCode || `RM-${year}-${String(nextSequence).padStart(5, "0")}`;
 
+  const product = await resolveStickerProduct(
+    data.appliesToProduct,
+    data.name,
+    data.category,
+    true,
+  );
+  if (product && data.appliesToProduct) {
+    await ensureStickerProductIsUnambiguous(data.appliesToProduct);
+  }
+  const materialName = product
+    ? formatProductStickerName(data.name, product.name)
+    : data.name.trim();
+
   /**
    * Check duplicate material code
    */
@@ -205,14 +279,14 @@ export const createRawMaterial = async (
    */
   const rawMaterial =
     await RawMaterial.create({
-      name: data.name.trim(),
+      name: materialName,
 
       code,
 
       category:
         data.category.trim(),
 
-      unit: /whiting/i.test(data.name) ? "kg" : data.unit.trim(),
+      unit: isStickerMaterial(data.name, data.category) ? "pcs" : /whiting/i.test(data.name) ? "kg" : data.unit.trim(),
 
       packSizes: /whiting/i.test(data.name) ? [50] : normalizePackSizes(data.packSizes),
 
@@ -231,6 +305,8 @@ export const createRawMaterial = async (
         Number(data.costPerUnit ?? 0),
 
       ...(data.supplier ? { supplier: data.supplier } : {}),
+
+      ...(product && data.appliesToProduct ? { appliesToProduct: data.appliesToProduct } : {}),
 
       status:
         data.status ?? "Active",
@@ -254,7 +330,7 @@ export const createRawMaterial = async (
   ).populate(
     "supplier",
     "name code"
-  );
+  ).populate("appliesToProduct", "name code");
 };
 
 /**
@@ -270,6 +346,7 @@ export const getRawMaterials =
         "supplier",
         "name code"
       )
+      .populate("appliesToProduct", "name code")
       .sort({
         createdAt: -1,
       });
@@ -335,7 +412,7 @@ export const getRawMaterialById =
   async (id: string) => {
     await Promise.all([reconcileAvailableQuantities(), standardizeWhitingPackaging()]);
     const [material, inventory, currentPrices] = await Promise.all([
-      RawMaterial.findById(id).populate("supplier", "name code"),
+      RawMaterial.findById(id).populate("supplier", "name code").populate("appliesToProduct", "name code"),
       Inventory.findOne({ rawMaterial: id })
         .select("quantity reservedQuantity availableQuantity averageCostPerUnit updatedAt")
         .lean(),
@@ -394,6 +471,45 @@ export const updateRawMaterial =
     }
 
     const effectiveName = data.name?.trim() || existingRawMaterial.name;
+    const effectiveCategory = data.category?.trim() || existingRawMaterial.category;
+    const hasStickerProductUpdate = Object.prototype.hasOwnProperty.call(data, "appliesToProduct");
+    const nextStickerProductId = hasStickerProductUpdate
+      ? (data.appliesToProduct || undefined)
+      : existingRawMaterial.appliesToProduct?.toString();
+    const stickerProduct = await resolveStickerProduct(
+      nextStickerProductId,
+      effectiveName,
+      effectiveCategory,
+      false,
+    );
+    if (isStickerMaterial(effectiveName, effectiveCategory)) data.unit = "pcs";
+    const currentStickerProductId = existingRawMaterial.appliesToProduct?.toString();
+    if (
+      hasStickerProductUpdate &&
+      nextStickerProductId !== currentStickerProductId &&
+      (nextStickerProductId || currentStickerProductId)
+    ) {
+      const [inventory, linkedFormula, linkedConsumption, linkedLot, linkedOffer, linkedTransaction] = await Promise.all([
+        Inventory.findOne({ rawMaterial: existingRawMaterial._id }).select("quantity reservedQuantity").lean(),
+        Formula.exists({ "items.rawMaterial": existingRawMaterial._id }),
+        RawMaterialConsumption.exists({ "items.rawMaterial": existingRawMaterial._id }),
+        RawMaterialLot.exists({ rawMaterial: existingRawMaterial._id }),
+        SupplierMaterial.exists({ rawMaterial: existingRawMaterial._id }),
+        InventoryTransaction.exists({ rawMaterial: existingRawMaterial._id }),
+      ]);
+      if (
+        Number(inventory?.quantity || 0) > 0 || Number(inventory?.reservedQuantity || 0) > 0 ||
+        linkedFormula || linkedConsumption || linkedLot || linkedOffer || linkedTransaction
+      ) {
+        throw new Error("This sticker already has stock or transaction history. Keep it unchanged and create a separate product sticker item, then move stock with an audited adjustment.");
+      }
+      if (stickerProduct && nextStickerProductId) {
+        await ensureStickerProductIsUnambiguous(nextStickerProductId, id);
+      }
+    }
+    if (currentStickerProductId && !stickerProduct) {
+      throw new Error("This product sticker cannot be renamed or recategorized as another material. Create a separate raw-material item for the other use.");
+    }
     if (/whiting/i.test(effectiveName)) {
       data.unit = "kg";
       data.packSizes = [50];
@@ -501,13 +617,17 @@ export const updateRawMaterial =
     // Cost is calculated by inventory receipts and adjustments. Ignore stale
     // clients attempting to update it through Materials Setup.
     delete updateData.costPerUnit;
+    if (hasStickerProductUpdate) {
+      updateData.appliesToProduct = stickerProduct?._id || null;
+    }
 
     /**
      * Normalize common string fields.
      */
     if (data.name !== undefined) {
-      updateData.name =
-        data.name.trim();
+      updateData.name = stickerProduct
+        ? formatProductStickerName(data.name, stickerProduct.name)
+        : data.name.trim();
     }
 
     if (
@@ -537,7 +657,7 @@ export const updateRawMaterial =
     ).populate(
       "supplier",
       "name code"
-    );
+    ).populate("appliesToProduct", "name code");
 
     // Keep the operational inventory snapshot aligned when a material is
     // renamed, reactivated, or its unit/minimum level changes in setup.

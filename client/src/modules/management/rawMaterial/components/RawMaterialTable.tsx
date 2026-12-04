@@ -164,6 +164,11 @@ function RawMaterialTable({
                       <p className="mt-0.5 text-xs font-medium text-gray-400">
                         {material.code}
                       </p>
+                      {material.appliesToProduct && (
+                        <p className="mt-1 inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">
+                          Sticker · {typeof material.appliesToProduct === "string" ? "Product linked" : material.appliesToProduct.name}
+                        </p>
+                      )}
                     </div>
                   </td>
 

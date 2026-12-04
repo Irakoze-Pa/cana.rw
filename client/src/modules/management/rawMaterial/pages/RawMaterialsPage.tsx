@@ -168,7 +168,8 @@ function RawMaterialsPage() {
     const query = search.trim().toLowerCase();
     return materials.filter((material) => {
       if (material.status !== "Active") return false;
-      const matchesSearch = !query || [material.name, material.code, material.category, material.supplier?.name].filter(Boolean).join(" ").toLowerCase().includes(query);
+      const productName = typeof material.appliesToProduct === "string" ? "" : material.appliesToProduct?.name || "";
+      const matchesSearch = !query || [material.name, material.code, material.category, material.supplier?.name, productName].filter(Boolean).join(" ").toLowerCase().includes(query);
       const group = /^Packaging\b/i.test(material.category || "") ? "Packaging" : "Raw materials";
       return matchesSearch && (categoryFilter === "All" || group === categoryFilter);
     });
@@ -262,7 +263,7 @@ function RawMaterialsPage() {
     setModalOpen(false);
     setSelectedMaterial(null);
   };
-  const printRegister = () => printCanaDocument({ title: "Raw material register", reference: `RM-LIST-${new Date().toISOString().slice(0, 10)}`, details: [{ label: "Category", value: categoryFilter }, { label: "Materials listed", value: visibleMaterials.length }, { label: "Available stock", value: formatQuantity(summary.totalAvailable) }, { label: "Low-stock materials", value: summary.lowStockMaterials }], table: { headers: ["Category", "Material", "Code", "Available stock", "Pack equivalent", "Minimum"], rows: visibleMaterials.map((material) => { const available = Number(material.availableQuantity ?? material.quantity ?? 0); const packs = material.packSizes?.length ? material.packSizes.map((size) => `${(available / size).toLocaleString("en-RW", { maximumFractionDigits: 2 })} × ${size} ${material.unit}`).join(" · ") : "—"; return [material.category, material.name, material.code, `${available} ${material.unit}`, packs, `${material.minimumStock} ${material.unit}`]; }) }, notes: "Available stock is controlled by the inventory ledger. Pack equivalents are calculated from the configured supplier package sizes and may be fractional for opened packs." });
+  const printRegister = () => printCanaDocument({ title: "Raw material register", reference: `RM-LIST-${new Date().toISOString().slice(0, 10)}`, details: [{ label: "Category", value: categoryFilter }, { label: "Materials listed", value: visibleMaterials.length }, { label: "Available stock", value: formatQuantity(summary.totalAvailable) }, { label: "Low-stock materials", value: summary.lowStockMaterials }], table: { headers: ["Category", "Material", "Code", "Available stock", "Pack equivalent", "Minimum"], rows: visibleMaterials.map((material) => { const available = Number(material.availableQuantity ?? material.quantity ?? 0); const packs = material.packSizes?.length ? material.packSizes.map((size) => `${(available / size).toLocaleString("en-RW", { maximumFractionDigits: 2 })} × ${size} ${material.unit}`).join(" · ") : "—"; const productName = typeof material.appliesToProduct === "string" ? "Product linked" : material.appliesToProduct?.name || ""; const materialName = productName && !material.name.toLowerCase().includes(productName.toLowerCase()) ? `${material.name} · ${productName}` : material.name; return [material.category, materialName, material.code, `${available} ${material.unit}`, packs, `${material.minimumStock} ${material.unit}`]; }) }, notes: "Available stock is controlled by the inventory ledger. Product-linked stickers have separate stock and prices for each finished product." });
 
   return (
     <div className="space-y-6">

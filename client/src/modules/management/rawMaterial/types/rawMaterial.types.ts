@@ -8,6 +8,13 @@ export interface SupplierSummary {
   code?: string;
 }
 
+export interface ProductSummary {
+  _id: string;
+  name: string;
+  code?: string;
+  status?: "Active" | "Inactive";
+}
+
 // =========================================================
 // RAW MATERIAL
 // =========================================================
@@ -64,6 +71,9 @@ export interface RawMaterial {
   currentSupplier?: SupplierSummary;
 
   currentPriceUpdatedAt?: string;
+
+  /** Product-specific sticker/label stock item. */
+  appliesToProduct?: string | ProductSummary | null;
 
   /** Weighted-average stock cost used for inventory valuation. */
   inventoryAverageCostPerUnit?: number;
@@ -130,6 +140,8 @@ export interface CreateRawMaterialData {
   /** Set from supplier offers or a goods-received note, not material setup. */
   costPerUnit?: number;
 
+  appliesToProduct?: string | null;
+
   status?: "Active" | "Inactive";
 }
 
@@ -168,6 +180,8 @@ export interface UpdateRawMaterialData {
 
   /** Set from supplier offers or a goods-received note, not material setup. */
   costPerUnit?: number;
+
+  appliesToProduct?: string | null;
 
   status?: "Active" | "Inactive";
 }
