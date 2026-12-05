@@ -44,7 +44,7 @@ export async function resolveCurrentMaterialPrices(
 
   const [materials, inventories, offers] = await Promise.all([
     RawMaterial.find({ _id: { $in: ids } })
-      .select("name code unit costPerUnit")
+      .select("name code unit purchaseUnit purchaseToStockFactor costPerUnit")
       .lean(),
     Inventory.find({ rawMaterial: { $in: ids } })
       .select("rawMaterial quantity averageCostPerUnit")
@@ -54,7 +54,7 @@ export async function resolveCurrentMaterialPrices(
       status: "Active",
       unitPrice: { $gt: 0 },
     })
-      .select("rawMaterial supplier unitPrice updatedAt")
+      .select("rawMaterial supplier unitPrice priceUnit updatedAt")
       .populate("supplier", "name code status")
       .sort({ updatedAt: -1, _id: -1 })
       .lean(),
@@ -82,14 +82,23 @@ export async function resolveCurrentMaterialPrices(
 
     const offer: any = latestOfferById.get(id);
     const offerPrice = Number(offer?.unitPrice || 0);
-    if (offerPrice > 0) {
+    const stockUnit = String(material.unit || "kg");
+    const purchaseUnit = String(material.purchaseUnit || stockUnit);
+    const conversionFactor = Number(material.purchaseToStockFactor || 1);
+    const offerPriceUnit = String(offer?.priceUnit || stockUnit);
+    const offerPricePerStockUnit = offerPriceUnit.toLowerCase() === stockUnit.toLowerCase()
+      ? offerPrice
+      : offerPriceUnit.toLowerCase() === purchaseUnit.toLowerCase() && conversionFactor > 0
+        ? offerPrice / conversionFactor
+        : 0;
+    if (offerPricePerStockUnit > 0) {
       const supplier: any = offer.supplier;
       result.set(id, {
         rawMaterial: id,
         materialName: String(material.name || "Raw material"),
         materialCode: String(material.code || ""),
         unit: String(material.unit || "kg"),
-        unitPrice: offerPrice,
+        unitPrice: offerPricePerStockUnit,
         source: "supplier_offer",
         supplier: supplier?._id ? String(supplier._id) : supplier ? String(supplier) : undefined,
         supplierName: supplier?.name || undefined,

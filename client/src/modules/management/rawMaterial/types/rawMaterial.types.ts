@@ -28,6 +28,12 @@ export interface RawMaterial {
 
   unit: string;
 
+  /** Unit used to purchase the material; stock and production keep using unit. */
+  purchaseUnit?: string;
+
+  /** Stock units created by one purchase unit (for example kg per litre). */
+  purchaseToStockFactor?: number;
+
   /** Supplier package capacities in the same base unit, used to derive pack counts. */
   packSizes?: number[];
 
@@ -113,6 +119,8 @@ export interface CreateRawMaterialData {
   category: string;
 
   unit: string;
+  purchaseUnit?: string;
+  purchaseToStockFactor?: number;
   packSizes?: number[];
 
   /**
@@ -157,6 +165,8 @@ export interface UpdateRawMaterialData {
   category?: string;
 
   unit?: string;
+  purchaseUnit?: string;
+  purchaseToStockFactor?: number;
   packSizes?: number[];
 
   /**

@@ -301,7 +301,7 @@ export async function recordPayment(
           ? "A void invoice cannot receive payment."
           : "A void opening balance cannot receive payment.",
       );
-    const pending = isCheque ? await Payment.aggregate([{ $match: { ...(invoice ? { invoice: invoice._id } : { openingBalance: openingBalance!._id }), method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session) : [];
+    const pending = await Payment.aggregate([{ $match: { ...(invoice ? { invoice: invoice._id } : { openingBalance: openingBalance!._id }), method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] }, status: { $ne: "void" } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session);
     const availableBalance = Number(receivable.balance || 0) - Number(pending[0]?.total || 0);
     if (amount > availableBalance + 0.0001)
       throw new Error(
@@ -401,7 +401,7 @@ async function recordAllocatedPayment(
   });
   const amount = Number(Number(input.amount).toFixed(2));
   const allocatedTotal = Number(allocations.reduce((sum, item) => sum + item.amount, 0).toFixed(2));
-  if (!Number.isFinite(amount) || amount <= 0 || Math.abs(allocatedTotal - amount) > 0.01)
+  if (!Number.isFinite(amount) || amount <= 0 || Math.abs(allocatedTotal - amount) > 0.001)
     throw new Error("Allocation amounts must add up to the payment amount.");
   if (!["cash", "bank_transfer", "bank_cheque", "mobile_money", "card", "other"].includes(input.method))
     throw new Error("Select a valid payment method.");
@@ -426,9 +426,7 @@ async function recordAllocatedPayment(
     const records = [];
     for (const allocation of allocations) {
       const invoice = invoices.find((item) => String(item._id) === allocation.invoice)!;
-      const pending = input.method === "bank_cheque"
-        ? await Payment.aggregate([{ $match: { invoice: invoice._id, method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session)
-        : [];
+      const pending = await Payment.aggregate([{ $match: { invoice: invoice._id, method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] }, status: { $ne: "void" } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session);
       const availableBalance = Number(invoice.balance || 0) - Number(pending[0]?.total || 0);
       if (allocation.amount > availableBalance + 0.0001)
         throw new Error(`${invoice.invoiceNumber} has only ${availableBalance.toLocaleString("en-RW")} RWF available for allocation.`);

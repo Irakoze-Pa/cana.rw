@@ -7,7 +7,11 @@ import mongoose, { Document, Schema } from "mongoose";
 export interface IPurchaseOrderItem {
   rawMaterial: mongoose.Types.ObjectId;
   quantity: number;
+  /** Ordered quantity and unit are in purchasing units; stock remains in stockUnit. */
   unit: string;
+  stockQuantity?: number;
+  stockUnit?: string;
+  conversionFactorToStockUnit?: number;
   unitPrice: number;
   total: number;
 }
@@ -66,6 +70,21 @@ const purchaseOrderItemSchema =
         type: String,
         required: true,
         trim: true,
+      },
+
+      stockQuantity: {
+        type: Number,
+        min: 0,
+      },
+
+      stockUnit: {
+        type: String,
+        trim: true,
+      },
+
+      conversionFactorToStockUnit: {
+        type: Number,
+        min: 0,
       },
 
       unitPrice: {

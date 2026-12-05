@@ -10,6 +10,12 @@ export interface IRawMaterial extends Document {
 
   unit: string;
 
+  /** Unit used when buying this material; stock and production keep using unit. */
+  purchaseUnit?: string;
+
+  /** Stock units obtained from one purchase unit (e.g. kg per litre). */
+  purchaseToStockFactor?: number;
+
   /** One or more supplier pack capacities in the material's base unit. */
   packSizes: number[];
 
@@ -77,6 +83,18 @@ const rawMaterialSchema =
         type: String,
         required: true,
         trim: true,
+      },
+
+      purchaseUnit: {
+        type: String,
+        trim: true,
+        default: "",
+      },
+
+      purchaseToStockFactor: {
+        type: Number,
+        default: 1,
+        min: 0,
       },
 
       // A material can arrive in more than one pack size (for example Styrene

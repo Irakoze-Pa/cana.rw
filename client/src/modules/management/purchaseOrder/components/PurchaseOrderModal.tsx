@@ -46,6 +46,8 @@ interface RawMaterial {
   code: string;
   category: string;
   unit: string;
+  purchaseUnit?: string;
+  purchaseToStockFactor?: number;
   quantity: number;
   minimumStock?: number;
   costPerUnit: number;
@@ -56,7 +58,7 @@ interface RawMaterial {
     | undefined;
   status?: "Active" | "Inactive";
 }
-interface SupplierMaterialOffer { supplier: string | Supplier; rawMaterial: string | RawMaterial; unitPrice: number; status?: "Active" | "Inactive"; }
+interface SupplierMaterialOffer { supplier: string | Supplier; rawMaterial: string | RawMaterial; unitPrice: number; priceUnit?: string; status?: "Active" | "Inactive"; }
 
 interface PurchaseOrderItemForm {
   rawMaterial: string;
@@ -369,12 +371,21 @@ function PurchaseOrderModal({
           const offerMaterial = typeof offer.rawMaterial === "string" ? offer.rawMaterial : offer.rawMaterial._id;
           return offerSupplier === supplier && offerMaterial === selectedMaterial._id && offer.status !== "Inactive";
         });
-        const unitPrice = Number(approvedOffer?.unitPrice ?? selectedMaterial.costPerUnit ?? 0);
+        const purchaseUnit = String(selectedMaterial.purchaseUnit || selectedMaterial.unit);
+        const stockUnit = String(selectedMaterial.unit);
+        const factor = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? 1 : Number(selectedMaterial.purchaseToStockFactor || 0);
+        const offerUnit = String(approvedOffer?.priceUnit || stockUnit);
+        const rawUnitPrice = Number(approvedOffer?.unitPrice ?? selectedMaterial.costPerUnit ?? 0);
+        const unitPrice = offerUnit.toLowerCase() === purchaseUnit.toLowerCase()
+          ? rawUnitPrice
+          : offerUnit.toLowerCase() === stockUnit.toLowerCase() && factor > 0
+            ? rawUnitPrice * factor
+            : 0;
 
         return {
           ...item,
           rawMaterial: selectedMaterial._id,
-          unit: selectedMaterial.unit,
+          unit: purchaseUnit,
           unitPrice,
           total: quantity * unitPrice,
         };
@@ -508,16 +519,20 @@ function PurchaseOrderModal({
       return;
     }
 
-    const invalidItem = items.some(
-      (item) =>
-        !item.rawMaterial ||
-        Number(item.quantity) <= 0
-    );
+    const invalidItem = items.some((item) => !item.rawMaterial || Number(item.quantity) <= 0);
+    const missingConversion = items.some((item) => {
+      const material = rawMaterials.find((candidate) => candidate._id === item.rawMaterial);
+      return Boolean(material && String(material.purchaseUnit || material.unit).toLowerCase() !== String(material.unit).toLowerCase() && Number(material.purchaseToStockFactor || 0) <= 0);
+    });
 
     if (invalidItem) {
       alert(
         "Please select a raw material and enter a valid quantity."
       );
+      return;
+    }
+    if (missingConversion) {
+      alert("Set the verified purchase-to-stock conversion in raw-material setup before ordering this material.");
       return;
     }
 
@@ -1337,11 +1352,15 @@ function PurchaseOrderModal({
                               "
                             />
 
-                            {item.unit.trim().toLowerCase() === "kg" && Number(item.quantity) > 0 && (
-                              <p className="mt-1.5 text-xs font-medium text-slate-500">
-                                Equivalent: {formatWeight(item.quantity, item.unit)}
-                              </p>
-                            )}
+                            {item.rawMaterial && Number(item.quantity) > 0 && (() => {
+                              const material = availableRawMaterials.find((candidate) => candidate._id === item.rawMaterial);
+                              if (!material) return null;
+                              const stockUnit = String(material.unit || "kg");
+                              const purchaseUnit = String(material.purchaseUnit || stockUnit);
+                              const factor = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? 1 : Number(material.purchaseToStockFactor || 0);
+                              if (factor <= 0) return <p className="mt-1.5 text-xs font-semibold text-amber-700">Set the verified {purchaseUnit} to {stockUnit} conversion in material setup.</p>;
+                              return <p className="mt-1.5 text-xs font-medium text-slate-500">Stock posting: {formatWeight(Number(item.quantity) * factor, stockUnit)}</p>;
+                            })()}
                           </div>
 
                           {/* UNIT */}

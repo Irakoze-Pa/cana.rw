@@ -13,7 +13,7 @@ const populate = (query: ReturnType<typeof SupplierMaterial.find>) =>
     .populate("supplier", "name code status")
     .populate({
       path: "rawMaterial",
-      select: "name code unit category packSizes status appliesToProduct",
+      select: "name code unit purchaseUnit purchaseToStockFactor category packSizes status appliesToProduct",
       populate: { path: "appliesToProduct", select: "name code" },
     });
 
@@ -32,6 +32,7 @@ const normaliseOffer = (offer: Record<string, unknown>) => ({
   rawMaterial: offer.rawMaterial,
   supplierCode: String(offer.supplierCode || "").trim(),
   unitPrice: numericValue(offer.unitPrice, "Unit price"),
+  priceUnit: String(offer.priceUnit || "").trim(),
   leadTimeDays: numericValue(offer.leadTimeDays, "Lead time"),
   minimumOrderQuantity: numericValue(
     offer.minimumOrderQuantity,
@@ -60,13 +61,24 @@ const validateSupplierAndMaterials = async (
     throw new Error("Add each raw material only once for this supplier.");
   }
 
-  const materialCount = await RawMaterial.countDocuments({
+  const materials = await RawMaterial.find({
     _id: { $in: materialIds },
     status: "Active",
-  });
-  if (materialCount !== materialIds.length) {
+  }).select("_id unit purchaseUnit").lean();
+  if (materials.length !== materialIds.length) {
     throw new Error("Each offer must reference an active raw material.");
   }
+  const materialById = new Map(materials.map((material: any) => [String(material._id), material]));
+  offers.forEach((offer) => {
+    const material: any = materialById.get(String(offer.rawMaterial));
+    const stockUnit = String(material.unit || "").trim();
+    const purchaseUnit = String(material.purchaseUnit || stockUnit).trim();
+    const priceUnit = String(offer.priceUnit || purchaseUnit).trim();
+    if (![stockUnit.toLowerCase(), purchaseUnit.toLowerCase()].includes(priceUnit.toLowerCase())) {
+      throw new Error(`Supplier price unit must be ${purchaseUnit}${purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : ` or ${stockUnit}`} for ${material.name || "this raw material"}.`);
+    }
+    offer.priceUnit = priceUnit;
+  });
 };
 
 export async function list(_req: Request, res: Response) {

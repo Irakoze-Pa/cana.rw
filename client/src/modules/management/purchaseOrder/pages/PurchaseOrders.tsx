@@ -37,6 +37,9 @@ interface PurchaseOrderItem {
       };
   quantity: number;
   unit: string;
+  stockQuantity?: number;
+  stockUnit?: string;
+  conversionFactorToStockUnit?: number;
   unitPrice: number;
   total: number;
 }
@@ -164,7 +167,7 @@ function PurchaseOrdersPage() {
     try {
       const response = await api.get<{ data: PurchaseOrder }>(`/purchase-orders/${order._id}`);
       const fullOrder = response.data.data || order;
-      printCanaDocument({ title: "Purchase order", reference: fullOrder.poNumber, status: getStatusLabel(fullOrder.status), details: [{ label: "Supplier", value: getSupplierName(fullOrder.supplier) }, { label: "Supplier code", value: typeof fullOrder.supplier === "string" ? "—" : fullOrder.supplier.code }, { label: "Order date", value: formatDate(fullOrder.orderDate) }, { label: "Expected delivery", value: formatDate(fullOrder.expectedDeliveryDate) }, { label: "Materials requested", value: fullOrder.items.length }], table: { headers: ["Raw material", "Code", "Quantity (kg / t)"], rows: fullOrder.items.map((item) => [materialName(item.rawMaterial), materialCode(item.rawMaterial), formatQuantity(item.quantity, item.unit)]) }, notes: fullOrder.notes || "Please supply the listed raw materials according to the agreed delivery date and terms.", approval: { status: fullOrder.status === "approved" || fullOrder.status === "received" ? "Official purchase order" : "Draft — pending approval", signatoryTitle: "Managing Director", signatoryName: "KABANDA Fred" } });
+      printCanaDocument({ title: "Purchase order", reference: fullOrder.poNumber, status: getStatusLabel(fullOrder.status), details: [{ label: "Supplier", value: getSupplierName(fullOrder.supplier) }, { label: "Supplier code", value: typeof fullOrder.supplier === "string" ? "—" : fullOrder.supplier.code }, { label: "Order date", value: formatDate(fullOrder.orderDate) }, { label: "Expected delivery", value: formatDate(fullOrder.expectedDeliveryDate) }, { label: "Materials requested", value: fullOrder.items.length }], table: { headers: ["Raw material", "Code", "Purchased", "Expected stock"], rows: fullOrder.items.map((item) => [materialName(item.rawMaterial), materialCode(item.rawMaterial), formatQuantity(item.quantity, item.unit), item.stockQuantity !== undefined ? formatQuantity(item.stockQuantity, item.stockUnit || item.unit) : item.stockUnit && item.stockUnit !== item.unit ? "Conversion required" : formatQuantity(item.quantity, item.stockUnit || item.unit)]) }, notes: fullOrder.notes || "Please supply the listed raw materials according to the agreed delivery date and terms.", approval: { status: fullOrder.status === "approved" || fullOrder.status === "received" ? "Official purchase order" : "Draft — pending approval", signatoryTitle: "Managing Director", signatoryName: "KABANDA Fred" } });
     } catch (error) {
       alert(error instanceof Error ? error.message : "Could not prepare the purchase order for printing.");
     }
@@ -1792,6 +1795,11 @@ function PurchaseOrdersPage() {
                                     item.unit,
                                   )}
                                 </span>
+                                {item.stockUnit && item.stockUnit.toLowerCase() !== item.unit.toLowerCase() && (
+                                  <span className="mt-1 block text-xs font-medium text-slate-500">
+                                    Expected stock: {item.stockQuantity !== undefined ? formatQuantity(item.stockQuantity, item.stockUnit) : "Conversion required"}
+                                  </span>
+                                )}
 
                               </div>
 

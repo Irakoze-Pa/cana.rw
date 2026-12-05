@@ -14,6 +14,8 @@ type Lot = {
   grnNumber?: string;
   lotNumber: string;
   receivedQuantity: number;
+  receivedPurchaseQuantity?: number;
+  purchaseUnit?: string;
   availableQuantity: number;
   unit: string;
   unitCost: number;
@@ -21,12 +23,12 @@ type Lot = {
   expiresAt?: string;
   status: string;
   notes?: string;
-  rawMaterial?: { _id?: string; name?: string; code?: string; packSizes?: number[] };
+  rawMaterial?: { _id?: string; name?: string; code?: string; unit?: string; purchaseUnit?: string; purchaseToStockFactor?: number; packSizes?: number[] };
   supplier?: { name?: string };
 };
 type LotTrace = { lot: Lot; summary: { receivedQuantity: number; availableQuantity: number; issuedQuantity: number; returnedQuantity: number }; transactions: Array<{ _id: string; type: string; quantity: number; unit: string; transactionDate?: string; reason?: string; notes?: string; productionBatch?: { batchNo?: string; batchNumber?: string; productName?: string; status?: string }; productionOrder?: { productionOrderNo?: string } }> };
-type OpenPurchaseOrder = { _id: string; poNumber: string; status: string; supplier: string | { _id: string; name: string; code?: string }; items: Array<{ rawMaterial: string | { _id: string; name: string; code?: string; unit?: string }; quantity: number; unit: string; unitPrice?: number }> };
-type PurchaseReceiptLine = { rawMaterial: string; name: string; code: string; unit: string; orderedQuantity: number; receivedQuantity: string; unitCost: string; lotNumber: string };
+type OpenPurchaseOrder = { _id: string; poNumber: string; status: string; supplier: string | { _id: string; name: string; code?: string }; items: Array<{ rawMaterial: string | { _id: string; name: string; code?: string; unit?: string }; quantity: number; unit: string; stockUnit?: string; stockQuantity?: number; conversionFactorToStockUnit?: number; unitPrice?: number }> };
+type PurchaseReceiptLine = { rawMaterial: string; name: string; code: string; unit: string; stockUnit: string; conversionFactor: number; orderedQuantity: number; receivedQuantity: string; unitCost: string; lotNumber: string };
 const statusStyle: Record<string, string> = {
   available: "bg-emerald-50 text-emerald-700",
   quarantined: "bg-amber-50 text-amber-700",
@@ -34,6 +36,12 @@ const statusStyle: Record<string, string> = {
   consumed: "bg-gray-100 text-gray-600",
 };
 const packEquivalent = (quantity: number, unit: string, sizes?: number[]) => !sizes?.length ? "" : sizes.map((size) => `${(quantity / size).toLocaleString("en-RW", { maximumFractionDigits: 2 })} × ${size} ${unit}`).join(" · ");
+const receiptLinesForOrder = (order: OpenPurchaseOrder): PurchaseReceiptLine[] => order.items.map((item) => {
+  const raw = typeof item.rawMaterial === "string" ? null : item.rawMaterial;
+  const stockUnit = String(item.stockUnit || raw?.unit || item.unit);
+  const conversionFactor = Number(item.conversionFactorToStockUnit ?? (item.unit.toLowerCase() === stockUnit.toLowerCase() ? 1 : 0));
+  return { rawMaterial: typeof item.rawMaterial === "string" ? item.rawMaterial : item.rawMaterial._id || "", name: typeof item.rawMaterial === "string" ? "Raw material" : item.rawMaterial.name || "Raw material", code: typeof item.rawMaterial === "string" ? "" : item.rawMaterial.code || "", unit: item.unit, stockUnit, conversionFactor, orderedQuantity: Number(item.quantity || 0), receivedQuantity: order.status === "approved" ? String(item.quantity || "") : "", unitCost: item.unitPrice ? String(item.unitPrice) : "", lotNumber: "" };
+});
 
 export default function RawMaterialLotsPage() {
   const { confirm } = useConfirmation();
@@ -106,13 +114,16 @@ export default function RawMaterialLotsPage() {
     if (!order) { setPurchaseReceiptLines([]); return; }
     const supplier = typeof order.supplier === "string" ? order.supplier : order.supplier._id;
     setMaterialId("");
-    setPurchaseReceiptLines(order.items.map((item) => ({ rawMaterial: typeof item.rawMaterial === "string" ? item.rawMaterial : item.rawMaterial._id || "", name: typeof item.rawMaterial === "string" ? "Raw material" : item.rawMaterial.name || "Raw material", code: typeof item.rawMaterial === "string" ? "" : item.rawMaterial.code || "", unit: item.unit, orderedQuantity: Number(item.quantity || 0), receivedQuantity: order.status === "approved" ? String(item.quantity || "") : "", unitCost: item.unitPrice ? String(item.unitPrice) : "", lotNumber: "" })));
+    setPurchaseReceiptLines(receiptLinesForOrder(order));
     setForm((previous) => ({ ...previous, supplier }));
     setOpen(true);
   }, [purchaseOrderId, purchaseOrders]);
   const selectedPurchaseOrder = purchaseOrders.find((order) => order._id === purchaseOrderId);
   const selectedMaterial = materials.find((item) => item._id === materialId);
-  const materialPackSizes = selectedMaterial?.unit === "kg" ? selectedMaterial.packSizes || [] : [];
+  const stockUnit = selectedMaterial?.unit || "kg";
+  const purchaseUnit = selectedMaterial?.purchaseUnit || stockUnit;
+  const purchaseToStockFactor = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? 1 : Number(selectedMaterial?.purchaseToStockFactor || 0);
+  const materialPackSizes = selectedMaterial?.unit === "kg" && purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? selectedMaterial.packSizes || [] : [];
   const receivesByPack = materialPackSizes.length > 0 && entryMode === "pack";
   const selectedPackSize = Number(packSize || materialPackSizes[0] || 0);
   useEffect(() => { setPackSize(materialPackSizes.length ? String(materialPackSizes[0]) : ""); setPackCount(""); setEntryMode(materialPackSizes.length ? "pack" : "kg"); }, [materialId]);
@@ -122,7 +133,7 @@ export default function RawMaterialLotsPage() {
     if (!order) { setPurchaseReceiptLines([]); return; }
     const supplier = typeof order.supplier === "string" ? order.supplier : order.supplier._id;
     setMaterialId("");
-    setPurchaseReceiptLines(order.items.map((item) => ({ rawMaterial: typeof item.rawMaterial === "string" ? item.rawMaterial : item.rawMaterial._id || "", name: typeof item.rawMaterial === "string" ? "Raw material" : item.rawMaterial.name || "Raw material", code: typeof item.rawMaterial === "string" ? "" : item.rawMaterial.code || "", unit: item.unit, orderedQuantity: Number(item.quantity || 0), receivedQuantity: order.status === "approved" ? String(item.quantity || "") : "", unitCost: item.unitPrice ? String(item.unitPrice) : "", lotNumber: "" })));
+    setPurchaseReceiptLines(receiptLinesForOrder(order));
     setForm((previous) => ({ ...previous, supplier, receivedQuantity: "" }));
   };
   const summary = useMemo(() => {
@@ -148,24 +159,32 @@ export default function RawMaterialLotsPage() {
       if (!form.supplier) return setError("Select the supplier that delivered this purchase order.");
       if (!lines.length) return setError("Enter a received quantity for at least one raw material.");
       if (lines.some((line) => Number(line.unitCost.replaceAll(",", "")) <= 0 || !Number.isFinite(Number(line.unitCost.replaceAll(",", ""))))) return setError("Enter the actual unit price for every received material.");
+      if (lines.some((line) => line.conversionFactor <= 0)) return setError("Set the verified purchase-to-stock conversion on each material before receiving it.");
       const confirmed = await confirm({ title: "Post purchase-order delivery", description: `Post ${lines.length} received material${lines.length === 1 ? "" : "s"} against ${selectedPurchaseOrder?.poNumber}? Each line uses its own actual unit price.`, confirmLabel: "Post delivery", tone: "warning" });
       if (!confirmed) return;
       try {
-        for (const line of lines) await api.post(`/raw-materials/${line.rawMaterial}/lots`, { ...form, purchaseOrder: purchaseOrderId, receivedQuantity: line.receivedQuantity.replaceAll(",", ""), unitCost: line.unitCost.replaceAll(",", "") || "0", lotNumber: line.lotNumber || undefined, expiresAt: form.expiresAt || undefined });
+        for (const line of lines) await api.post(`/raw-materials/${line.rawMaterial}/lots`, { ...form, purchaseOrder: purchaseOrderId, purchaseUnit: line.unit, receivedQuantity: line.receivedQuantity.replaceAll(",", ""), unitCost: line.unitCost.replaceAll(",", "") || "0", lotNumber: line.lotNumber || undefined, expiresAt: form.expiresAt || undefined });
         setOpen(false); setPurchaseOrderId(""); setPurchaseReceiptLines([]); setForm({ supplier: "", lotNumber: "", receivedQuantity: "", unitCost: "0", updateSupplierPrice: false, receivedAt: new Date().toISOString().slice(0, 10), expiresAt: "", status: "available", notes: "" });
         await Promise.all([loadLots(), loadMaterials()]);
       } catch (err) { setError(err instanceof Error ? err.message : "Unable to post the purchase-order delivery."); }
       return;
     }
     if (!materialId) return setError("Select a raw material first.");
+    if (purchaseToStockFactor <= 0) return setError(`Enter a verified conversion in material setup: how many ${stockUnit} are in one ${purchaseUnit}.`);
     const receivedQuantity = receivesByPack ? Number(packCount) * selectedPackSize : Number(form.receivedQuantity.replaceAll(",", ""));
     if (!Number.isFinite(receivedQuantity) || receivedQuantity <= 0) return setError(receivesByPack ? "Enter a valid number of packs." : "Enter a valid received quantity.");
-    const confirmed = await confirm({ title: "Post goods receipt", description: receivesByPack ? `Receive ${packCount} pack(s) of ${selectedMaterial?.name || "this material"} at ${selectedPackSize.toLocaleString()} kg per pack (${receivedQuantity.toLocaleString()} kg total)?` : `Receive ${receivedQuantity.toLocaleString()} ${selectedMaterial?.unit || "kg"} of ${selectedMaterial?.name || "this material"}?`, confirmLabel: "Post receipt", tone: "warning" });
+    const stockQuantity = Number((receivedQuantity * purchaseToStockFactor).toFixed(3));
+    const confirmationDescription = receivesByPack
+      ? `Receive ${packCount} pack(s) of ${selectedMaterial?.name || "this material"} (${receivedQuantity.toLocaleString()} ${purchaseUnit}).`
+      : `Receive ${receivedQuantity.toLocaleString()} ${purchaseUnit} of ${selectedMaterial?.name || "this material"}.`;
+    const conversionDescription = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : ` This posts ${stockQuantity.toLocaleString()} ${stockUnit} to production stock.`;
+    const confirmed = await confirm({ title: "Post goods receipt", description: `${confirmationDescription}${conversionDescription}`, confirmLabel: "Post receipt", tone: "warning" });
     if (!confirmed) return;
     try {
       await api.post(`/raw-materials/${materialId}/lots`, {
         ...form,
         purchaseOrder: purchaseOrderId || undefined,
+        purchaseUnit,
         receivedQuantity: String(receivedQuantity),
         unitCost: form.unitCost.replaceAll(",", ""),
         expiresAt: form.expiresAt || undefined,
@@ -223,6 +242,7 @@ export default function RawMaterialLotsPage() {
         { label: "Supplier lot / batch", value: lot.lotNumber },
         { label: "Supplier", value: lot.supplier?.name },
         { label: "Received quantity", value: `${lot.receivedQuantity} ${lot.unit}` },
+        ...(lot.receivedPurchaseQuantity !== undefined && lot.purchaseUnit ? [{ label: "Purchased quantity", value: `${lot.receivedPurchaseQuantity} ${lot.purchaseUnit}` }] : []),
         { label: "Available quantity", value: `${lot.availableQuantity} ${lot.unit}` },
         { label: "Received on", value: new Date(lot.receivedAt).toLocaleDateString("en-RW") },
         { label: "Expiry date", value: lot.expiresAt ? new Date(lot.expiresAt).toLocaleDateString("en-RW") : "Not specified" },
@@ -305,7 +325,7 @@ export default function RawMaterialLotsPage() {
           </label>
           {selectedPurchaseOrder && <p className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600 md:col-span-2">{selectedPurchaseOrder.poNumber} · enter only what arrived today. Leave a row at zero when it was not delivered.</p>}
           {selectedPurchaseOrder && <div className="overflow-x-auto rounded-xl border border-slate-200 md:col-span-2">
-            <table className="min-w-[720px] w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Material</th><th className="px-3 py-2 text-right">Ordered</th><th className="px-3 py-2">Received now</th><th className="px-3 py-2">Actual price / unit</th><th className="px-3 py-2">Supplier lot</th></tr></thead><tbody className="divide-y divide-slate-100">{purchaseReceiptLines.map((line, index) => <tr key={line.rawMaterial}><td className="px-3 py-2"><p className="font-bold text-slate-900">{line.name}</p><p className="text-xs text-slate-500">{line.code || "—"}</p></td><td className="px-3 py-2 text-right font-semibold">{line.orderedQuantity.toLocaleString()} {line.unit}</td><td className="px-3 py-2"><input value={line.receivedQuantity} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, receivedQuantity: event.target.value } : item))} inputMode="decimal" placeholder={`0 ${line.unit}`} className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /></td><td className="px-3 py-2"><input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder="Actual price" className="h-9 w-32 rounded-lg border border-slate-200 px-2 text-sm" /></td><td className="px-3 py-2"><input value={line.lotNumber} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, lotNumber: event.target.value } : item))} placeholder="Optional" className="h-9 w-32 rounded-lg border border-slate-200 px-2 text-sm" /></td></tr>)}</tbody></table>
+            <table className="min-w-[900px] w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Material</th><th className="px-3 py-2 text-right">Ordered</th><th className="px-3 py-2">Received now</th><th className="px-3 py-2">Stock posted</th><th className="px-3 py-2">Actual price / unit</th><th className="px-3 py-2">Supplier lot</th></tr></thead><tbody className="divide-y divide-slate-100">{purchaseReceiptLines.map((line, index) => { const entered = Number(line.receivedQuantity.replaceAll(",", "")) || 0; const stockQuantity = Number((entered * line.conversionFactor).toFixed(3)); return <tr key={line.rawMaterial}><td className="px-3 py-2"><p className="font-bold text-slate-900">{line.name}</p><p className="text-xs text-slate-500">{line.code || "—"}</p></td><td className="px-3 py-2 text-right font-semibold">{line.orderedQuantity.toLocaleString()} {line.unit}</td><td className="px-3 py-2"><input value={line.receivedQuantity} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, receivedQuantity: event.target.value } : item))} inputMode="decimal" placeholder={`0 ${line.unit}`} className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /></td><td className="px-3 py-2 text-xs font-semibold text-slate-700">{line.conversionFactor > 0 ? `${stockQuantity.toLocaleString()} ${line.stockUnit}` : "Set conversion"}</td><td className="px-3 py-2"><input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder={`RWF / ${line.unit}`} className="h-9 w-32 rounded-lg border border-slate-200 px-2 text-sm" /></td><td className="px-3 py-2"><input value={line.lotNumber} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, lotNumber: event.target.value } : item))} placeholder="Optional" className="h-9 w-32 rounded-lg border border-slate-200 px-2 text-sm" /></td></tr>; })}</tbody></table>
           </div>}
           {!selectedPurchaseOrder && <input
             value={form.lotNumber}
@@ -326,7 +346,7 @@ export default function RawMaterialLotsPage() {
             <select value={packSize} onChange={(event) => setPackSize(event.target.value)} className="mt-1 block w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm">{materialPackSizes.map((size) => <option key={size} value={size}>{size.toLocaleString()} kg per pack</option>)}</select>
           </label>}
           {!selectedPurchaseOrder && <label className="text-sm font-semibold text-gray-700">
-            {receivesByPack ? "Packs received" : `Received quantity (${selectedMaterial?.unit || "kg"})`}
+            {receivesByPack ? "Packs received" : `Received quantity (${purchaseUnit})`}
             <input
               required={!selectedPurchaseOrder}
               type="text"
@@ -338,9 +358,10 @@ export default function RawMaterialLotsPage() {
               placeholder={receivesByPack ? "Example: 10" : "Example: 10000"}
               className="mt-1 block w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
             />
-            {receivesByPack && <span className="mt-1 block text-xs font-normal text-slate-500">Will receive {((Number(packCount) || 0) * selectedPackSize).toLocaleString()} kg.</span>}
+            {receivesByPack && <span className="mt-1 block text-xs font-normal text-slate-500">Will receive {((Number(packCount) || 0) * selectedPackSize).toLocaleString()} {stockUnit}.</span>}
+            {!receivesByPack && purchaseUnit.toLowerCase() !== stockUnit.toLowerCase() && purchaseToStockFactor > 0 && <span className="mt-1 block text-xs font-normal text-slate-500">Will post {((Number(form.receivedQuantity.replaceAll(",", "")) || 0) * purchaseToStockFactor).toLocaleString()} {stockUnit} to inventory.</span>}
           </label>}
-          {!selectedPurchaseOrder && <label className="text-sm font-semibold text-gray-700">Actual unit cost (RWF / {materials.find((item) => item._id === materialId)?.unit || "kg"})
+          {!selectedPurchaseOrder && <label className="text-sm font-semibold text-gray-700">Actual unit cost (RWF / {purchaseUnit})
             <input type="text" inputMode="decimal" value={form.unitCost === "0" ? "" : form.unitCost} onChange={(event) => setForm({ ...form, unitCost: event.target.value || "0" })} placeholder="Use PO / latest price" className="mt-1 block w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm" />
           </label>}
           <select
@@ -423,6 +444,7 @@ export default function RawMaterialLotsPage() {
                   </td>
                   <td className="px-5 py-4">
                     {lot.receivedQuantity} {lot.unit}
+                    {lot.receivedPurchaseQuantity !== undefined && lot.purchaseUnit && lot.purchaseUnit.toLowerCase() !== lot.unit.toLowerCase() && <span className="mt-0.5 block text-xs text-slate-500">Purchased {lot.receivedPurchaseQuantity} {lot.purchaseUnit}</span>}
                     {packEquivalent(Number(lot.receivedQuantity), lot.unit, lot.rawMaterial?.packSizes) && <span className="mt-0.5 block text-xs text-slate-500">{packEquivalent(Number(lot.receivedQuantity), lot.unit, lot.rawMaterial?.packSizes)}</span>}
                     <span className="block text-xs text-gray-500">
                       {new Date(lot.receivedAt).toLocaleDateString()}

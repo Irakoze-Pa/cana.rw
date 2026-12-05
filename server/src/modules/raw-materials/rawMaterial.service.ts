@@ -15,6 +15,8 @@ export interface CreateRawMaterialData {
   code?: string;
   category: string;
   unit: string;
+  purchaseUnit?: string;
+  purchaseToStockFactor?: number;
   packSizes?: number[];
 
   quantity?: number;
@@ -37,6 +39,8 @@ export interface UpdateRawMaterialData {
   code?: string;
   category?: string;
   unit?: string;
+  purchaseUnit?: string;
+  purchaseToStockFactor?: number;
   packSizes?: number[];
 
   quantity?: number;
@@ -87,6 +91,24 @@ const calculateAvailableQuantity = (
 };
 
 const normalizePackSizes = (sizes?: number[]) => [...new Set((sizes || []).map(Number).filter((size) => Number.isFinite(size) && size > 0))].sort((left, right) => left - right);
+
+const normalizePurchaseSettings = (
+  stockUnit: string,
+  purchaseUnit?: string,
+  purchaseToStockFactor?: number,
+) => {
+  const normalizedStockUnit = stockUnit.trim();
+  const normalizedPurchaseUnit = String(purchaseUnit || normalizedStockUnit).trim();
+  if (!normalizedPurchaseUnit) throw new Error("Select a purchase unit.");
+  if (normalizedPurchaseUnit.toLowerCase() === normalizedStockUnit.toLowerCase()) {
+    return { purchaseUnit: normalizedPurchaseUnit, purchaseToStockFactor: 1 };
+  }
+  const factor = Number(purchaseToStockFactor);
+  if (!Number.isFinite(factor) || factor <= 0) {
+    throw new Error(`Enter how many ${normalizedStockUnit} are in one ${normalizedPurchaseUnit}.`);
+  }
+  return { purchaseUnit: normalizedPurchaseUnit, purchaseToStockFactor: factor };
+};
 
 const isStickerMaterial = (name: string, category: string) =>
   /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(category) && /sticker|label/i.test(name);
@@ -265,6 +287,17 @@ export const createRawMaterial = async (
     );
   }
 
+  const stockUnit = isStickerMaterial(data.name, data.category)
+    ? "pcs"
+    : /whiting/i.test(data.name)
+      ? "kg"
+      : data.unit.trim();
+  const purchaseSettings = normalizePurchaseSettings(
+    stockUnit,
+    data.purchaseUnit,
+    data.purchaseToStockFactor,
+  );
+
   /**
    * Calculate available quantity
    */
@@ -286,7 +319,9 @@ export const createRawMaterial = async (
       category:
         data.category.trim(),
 
-      unit: isStickerMaterial(data.name, data.category) ? "pcs" : /whiting/i.test(data.name) ? "kg" : data.unit.trim(),
+      unit: stockUnit,
+
+      ...purchaseSettings,
 
       packSizes: /whiting/i.test(data.name) ? [50] : normalizePackSizes(data.packSizes),
 
@@ -515,6 +550,13 @@ export const updateRawMaterial =
       data.packSizes = [50];
     }
 
+    const stockUnit = data.unit?.trim() || existingRawMaterial.unit;
+    const purchaseSettings = normalizePurchaseSettings(
+      stockUnit,
+      data.purchaseUnit ?? existingRawMaterial.purchaseUnit,
+      data.purchaseToStockFactor ?? existingRawMaterial.purchaseToStockFactor,
+    );
+
     if (data.quantity !== undefined) {
       const inventory = await Inventory.findOne({ rawMaterial: existingRawMaterial._id });
       if (inventory) {
@@ -606,6 +648,8 @@ export const updateRawMaterial =
       unknown
     > = {
       ...data,
+
+      ...purchaseSettings,
 
       quantity,
 

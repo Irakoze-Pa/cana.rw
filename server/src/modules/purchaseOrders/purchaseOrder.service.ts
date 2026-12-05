@@ -31,13 +31,33 @@ const preparePurchaseOrderItems = async (data: any) => {
         throw new Error(`Raw material "${material.name}" is not an active offer for the selected supplier.`);
       }
 
-      const unitPrice = Number(offer.unitPrice ?? material.costPerUnit ?? 0);
+      const stockUnit = String(material.unit || "kg").trim();
+      const purchaseUnit = String(material.purchaseUnit || stockUnit).trim();
+      const conversionFactor = purchaseUnit.toLowerCase() === stockUnit.toLowerCase()
+        ? 1
+        : Number(material.purchaseToStockFactor || 0);
+      if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) {
+        throw new Error(`Configure how many ${stockUnit} are in one ${purchaseUnit} for ${material.name} before ordering it.`);
+      }
+      const offerPriceUnit = String((offer as any).priceUnit || stockUnit).trim();
+      const offerUnitPrice = Number(offer.unitPrice ?? material.costPerUnit ?? 0);
+      const unitPrice = offerPriceUnit.toLowerCase() === purchaseUnit.toLowerCase()
+        ? offerUnitPrice
+        : offerPriceUnit.toLowerCase() === stockUnit.toLowerCase()
+          ? offerUnitPrice * conversionFactor
+          : NaN;
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new Error(`Update the supplier price for ${material.name} to use ${purchaseUnit} or ${stockUnit}.`);
+      }
       return {
         rawMaterial: material._id,
         quantity,
-        unit: material.unit,
-        unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
-        total: Number((quantity * (Number.isFinite(unitPrice) ? unitPrice : 0)).toFixed(2)),
+        unit: purchaseUnit,
+        stockQuantity: Number((quantity * conversionFactor).toFixed(6)),
+        stockUnit,
+        conversionFactorToStockUnit: conversionFactor,
+        unitPrice,
+        total: Number((quantity * unitPrice).toFixed(2)),
       };
     }),
   );
@@ -312,25 +332,27 @@ export const updatePurchaseOrderStatus = async (
         // UNIT VALIDATION
         // ----------------------------------------------
 
-        if (
-          rawMaterial.unit
-            .trim()
-            .toLowerCase() !==
-          item.unit
-            .trim()
-            .toLowerCase()
-        ) {
+        const stockUnit = String((item as any).stockUnit || rawMaterial.unit).trim();
+        const purchaseUnit = String(item.unit || rawMaterial.unit).trim();
+        const conversionFactor = Number(
+          (item as any).conversionFactorToStockUnit ??
+          (purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? 1 : rawMaterial.purchaseToStockFactor || 0),
+        );
+        if (stockUnit.toLowerCase() !== rawMaterial.unit.trim().toLowerCase()) {
           throw new Error(
             `Unit mismatch for raw material "${rawMaterial.name}".`
           );
         }
+        if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) {
+          throw new Error(`Configure the ${purchaseUnit} to ${stockUnit} conversion for ${rawMaterial.name} before receiving it.`);
+        }
+        const stockQuantity = Number((Number(item.quantity) * conversionFactor).toFixed(6));
 
         // ----------------------------------------------
         // ADD RECEIVED QUANTITY TO STOCK
         // ----------------------------------------------
 
-        rawMaterial.quantity +=
-          Number(item.quantity);
+        rawMaterial.quantity += stockQuantity;
 
         rawMaterial.availableQuantity = Number(rawMaterial.quantity) - Number(rawMaterial.reservedQuantity || 0);
 
@@ -338,10 +360,11 @@ export const updatePurchaseOrderStatus = async (
         // UPDATE LATEST COST
         // ----------------------------------------------
 
-        const receiptUnitPrice =
+        const receiptPurchaseUnitPrice =
           Number(item.unitPrice) > 0
             ? Number(item.unitPrice)
-            : Number(rawMaterial.costPerUnit || 0);
+            : Number(rawMaterial.costPerUnit || 0) * conversionFactor;
+        const receiptUnitPrice = Number((receiptPurchaseUnitPrice / conversionFactor).toFixed(6));
 
         rawMaterial.costPerUnit =
           receiptUnitPrice;
@@ -359,17 +382,17 @@ export const updatePurchaseOrderStatus = async (
         // ----------------------------------------------
         const currentInventory = await Inventory.findOne({ rawMaterial: rawMaterial._id }).session(session);
         const before = currentInventory?.quantity ?? 0;
-        const after = Number((before + Number(item.quantity)).toFixed(6));
+        const after = Number((before + stockQuantity).toFixed(6));
         const previousValue = before * (currentInventory?.averageCostPerUnit ?? 0);
         const averageCost = after > 0
-          ? Number(((previousValue + Number(item.quantity) * receiptUnitPrice) / after).toFixed(6))
+          ? Number(((previousValue + stockQuantity * receiptUnitPrice) / after).toFixed(6))
           : 0;
         const minimumStock = rawMaterial.minimumStock ?? 0;
         const status = after <= 0 ? "Out of Stock" : after <= minimumStock ? "Low Stock" : "Available";
 
         const inventory = currentInventory
           ? await Inventory.findByIdAndUpdate(currentInventory._id, {
-              $inc: { quantity: Number(item.quantity), availableQuantity: Number(item.quantity) },
+              $inc: { quantity: stockQuantity, availableQuantity: stockQuantity },
               $set: { averageCostPerUnit: averageCost, status, lastTransactionAt: new Date() },
             }, { new: true, session })
           : await Inventory.create([{
@@ -394,10 +417,10 @@ export const updatePurchaseOrderStatus = async (
           rawMaterialName: rawMaterial.name,
           rawMaterialCode: rawMaterial.code,
           type: "Purchase",
-          quantity: Number(item.quantity),
+          quantity: stockQuantity,
           unit: rawMaterial.unit,
           unitCost: receiptUnitPrice,
-          totalCost: Number((Number(item.quantity) * receiptUnitPrice).toFixed(2)),
+          totalCost: Number((stockQuantity * receiptUnitPrice).toFixed(2)),
           quantityBefore: before,
           quantityAfter: after,
           referenceType: "PurchaseOrder",

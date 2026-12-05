@@ -25,6 +25,8 @@ interface FormData {
   name: string;
   category: string;
   unit: string;
+  purchaseUnit: string;
+  purchaseToStockFactor: string;
   packSizes: string;
   quantity: string;
   minimumStock: string;
@@ -39,6 +41,8 @@ const initialForm: FormData = {
   name: "",
   category: "",
   unit: "kg",
+  purchaseUnit: "kg",
+  purchaseToStockFactor: "1",
   packSizes: "",
   quantity: "0",
   minimumStock: "0",
@@ -101,6 +105,10 @@ function RawMaterialModal({
         unit:
           material.unit ?? "",
 
+        purchaseUnit: material.purchaseUnit || material.unit || "",
+
+        purchaseToStockFactor: String(material.purchaseToStockFactor ?? 1),
+
         packSizes: (material.packSizes || []).join(", "),
 
         quantity:
@@ -156,16 +164,31 @@ function RawMaterialModal({
             ? "Packaging · Containers & packs"
             : prev.category;
         const unit = /sticker|label/.test(normalized) ? "pcs" : prev.unit;
-        return { ...prev, name: value, category, unit };
+        return { ...prev, name: value, category, unit, ...(unit === "pcs" ? { purchaseUnit: "pcs", purchaseToStockFactor: "1" } : {}) };
+      }
+      if (name === "unit") {
+        const followsStockUnit = !prev.purchaseUnit || prev.purchaseUnit === prev.unit;
+        return {
+          ...prev,
+          unit: value,
+          ...(followsStockUnit ? { purchaseUnit: value, purchaseToStockFactor: "1" } : {}),
+        };
+      }
+      if (name === "purchaseUnit") {
+        return {
+          ...prev,
+          purchaseUnit: value,
+          purchaseToStockFactor: value === prev.unit ? "1" : (prev.purchaseToStockFactor === "1" ? "" : prev.purchaseToStockFactor),
+        };
       }
       if (name === "name" && /sticker|label/i.test(value)) {
         const category = /^Packaging\s*[·-]\s*Labels\s*&\s*branding$/i.test(prev.category)
           ? prev.category
           : "Packaging · Labels & branding";
-        return { ...prev, name: value, category, unit: "pcs" };
+        return { ...prev, name: value, category, unit: "pcs", purchaseUnit: "pcs", purchaseToStockFactor: "1" };
       }
       if (name === "category" && value === "Packaging · Labels & branding") {
-        return { ...prev, category: value, name: prev.name || "Sticker", unit: "pcs" };
+        return { ...prev, category: value, name: prev.name || "Sticker", unit: "pcs", purchaseUnit: "pcs", purchaseToStockFactor: "1" };
       }
       if (name === "appliesToProduct") {
         const product = products.find((item) => item._id === value);
@@ -203,6 +226,12 @@ function RawMaterialModal({
 
     if (!formData.unit) {
       return "Please select a unit.";
+    }
+
+    if (!formData.purchaseUnit) return "Please select the unit used to purchase this material.";
+    const purchaseToStockFactor = Number(formData.purchaseToStockFactor);
+    if (formData.purchaseUnit.toLowerCase() !== formData.unit.toLowerCase() && (!Number.isFinite(purchaseToStockFactor) || purchaseToStockFactor <= 0)) {
+      return `Enter how many ${formData.unit} are in one ${formData.purchaseUnit}.`;
     }
 
     const quantity = Number(
@@ -286,6 +315,10 @@ function RawMaterialModal({
           formData.category.trim(),
 
         unit: formData.unit,
+
+        purchaseUnit: formData.purchaseUnit,
+
+        purchaseToStockFactor: formData.purchaseUnit.toLowerCase() === formData.unit.toLowerCase() ? 1 : Number(formData.purchaseToStockFactor),
 
         packSizes: formData.packSizes.trim() ? formData.packSizes.split(",").map((value) => Number(value.trim())) : [],
 
@@ -693,6 +726,50 @@ function RawMaterialModal({
                     Bag
                   </option>
                 </select>
+              </div>
+
+              <div>
+                <label htmlFor="purchaseUnit" className="mb-2 block text-sm font-semibold text-gray-700">
+                  Purchase Unit
+                </label>
+                <select
+                  id="purchaseUnit"
+                  name="purchaseUnit"
+                  value={formData.purchaseUnit}
+                  onChange={handleChange}
+                  required
+                  disabled={loading}
+                  className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition focus:border-red-500 focus:ring-2 focus:ring-red-100 disabled:bg-gray-50"
+                >
+                  <option value="kg">Kilogram (kg)</option>
+                  <option value="L">Litre (L)</option>
+                  <option value="pcs">Pieces</option>
+                  <option value="drum">Drum</option>
+                  <option value="bag">Bag</option>
+                </select>
+                {formData.purchaseUnit.toLowerCase() !== formData.unit.toLowerCase() && (
+                  <div className="mt-3">
+                    <label htmlFor="purchaseToStockFactor" className="mb-2 block text-sm font-semibold text-gray-700">
+                      Stock units per {formData.purchaseUnit}
+                    </label>
+                    <input
+                      id="purchaseToStockFactor"
+                      name="purchaseToStockFactor"
+                      type="number"
+                      min="0.000001"
+                      step="0.000001"
+                      value={formData.purchaseToStockFactor}
+                      onChange={handleChange}
+                      required
+                      disabled={loading}
+                      placeholder={`Example: ${formData.purchaseUnit === "L" && formData.unit === "kg" ? "supplier density in kg/L" : `how many ${formData.unit} per ${formData.purchaseUnit}`}`}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-4 py-3 text-sm text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-red-500 focus:ring-2 focus:ring-red-100 disabled:bg-gray-50"
+                    />
+                    <p className="mt-1.5 text-xs text-gray-500">
+                      Stock and production use {formData.unit}. Purchases and supplier prices use {formData.purchaseUnit}. Enter the verified conversion so receipts post correctly.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* ================================================= */}

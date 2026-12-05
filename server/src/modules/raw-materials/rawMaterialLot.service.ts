@@ -6,8 +6,8 @@ import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import PurchaseOrder from "../purchaseOrders/purchaseOrder.model";
 import SupplierMaterial from "./supplierMaterial.model";
 
-export async function listLots(rawMaterialId?: string) { const query = rawMaterialId ? { rawMaterial: rawMaterialId } : {}; return RawMaterialLot.find(query).populate("rawMaterial", "name code unit packSizes").populate("supplier", "name code").sort({ expiresAt: 1, receivedAt: -1 }).lean(); }
-export async function createLot(rawMaterialId: string, input: { supplier: string; purchaseOrder?: string; lotNumber?: string; receivedQuantity: number; unitCost: number; updateSupplierPrice?: boolean; receivedAt?: string; expiresAt?: string; status?: LotStatus; notes?: string }) {
+export async function listLots(rawMaterialId?: string) { const query = rawMaterialId ? { rawMaterial: rawMaterialId } : {}; return RawMaterialLot.find(query).populate("rawMaterial", "name code unit purchaseUnit purchaseToStockFactor packSizes").populate("supplier", "name code").sort({ expiresAt: 1, receivedAt: -1 }).lean(); }
+export async function createLot(rawMaterialId: string, input: { supplier: string; purchaseOrder?: string; lotNumber?: string; receivedQuantity: number; purchaseUnit?: string; unitCost: number; updateSupplierPrice?: boolean; receivedAt?: string; expiresAt?: string; status?: LotStatus; notes?: string }) {
   if (!mongoose.Types.ObjectId.isValid(rawMaterialId)) throw new Error("Invalid raw material.");
   const material = await RawMaterial.findById(rawMaterialId);
   if (!material) throw new Error("Raw material not found.");
@@ -15,46 +15,73 @@ export async function createLot(rawMaterialId: string, input: { supplier: string
   const receivedQuantity = Number(String(input.receivedQuantity ?? "").replace(/,/g, "").trim());
   let unitCost = Number(String(input.unitCost ?? "").replace(/,/g, "").trim());
   const hasActualCost = Number.isFinite(unitCost) && unitCost > 0;
-  if (!Number.isFinite(receivedQuantity) || receivedQuantity <= 0) throw new Error(`Received quantity must be greater than zero ${material.unit}. Example: 10000 for 10,000 ${material.unit}.`);
+  if (!Number.isFinite(receivedQuantity) || receivedQuantity <= 0) throw new Error("Received quantity must be greater than zero.");
   if (!Number.isFinite(unitCost) || unitCost < 0) throw new Error("Unit cost cannot be negative.");
-  if (unitCost === 0) {
-    const supplierOffer = await SupplierMaterial.findOne({
-      supplier: input.supplier,
-      rawMaterial: material._id,
-      status: "Active",
-      unitPrice: { $gt: 0 },
-    }).select("unitPrice").lean();
-    unitCost = Number(supplierOffer?.unitPrice || material.costPerUnit || 0);
-  }
   if (input.expiresAt && new Date(input.expiresAt) < new Date(input.receivedAt || Date.now())) throw new Error("Expiry date must be after the received date.");
   let purchaseOrder: any = null;
+  let orderedItem: any = null;
   if (input.purchaseOrder) {
     if (!mongoose.Types.ObjectId.isValid(input.purchaseOrder)) throw new Error("Invalid purchase order.");
     purchaseOrder = await PurchaseOrder.findById(input.purchaseOrder);
     if (!purchaseOrder || !["approved", "partially_received"].includes(purchaseOrder.status)) throw new Error("Choose an approved purchase order that is still open for delivery.");
     if (String(purchaseOrder.supplier) !== String(input.supplier)) throw new Error("The delivery supplier must match the selected purchase order.");
-    const orderedItem = purchaseOrder.items.find((item: any) => String(item.rawMaterial) === String(material._id));
+    orderedItem = purchaseOrder.items.find((item: any) => String(item.rawMaterial) === String(material._id));
     if (!orderedItem) throw new Error("This raw material is not included on the selected purchase order.");
-    if (!hasActualCost && Number(orderedItem.unitPrice || 0) > 0) unitCost = Number(orderedItem.unitPrice);
-    const previousReceipts = await RawMaterialLot.aggregate([{ $match: { purchaseOrder: purchaseOrder._id, rawMaterial: material._id } }, { $group: { _id: null, quantity: { $sum: "$receivedQuantity" } } }]);
-    const remaining = Number(orderedItem.quantity) - Number(previousReceipts[0]?.quantity || 0);
-    if (receivedQuantity > remaining + 0.000001) throw new Error(`Received quantity exceeds the open quantity on ${purchaseOrder.poNumber}. Remaining: ${remaining} ${material.unit}.`);
   }
+  const stockUnit = String(material.unit || "kg").trim();
+  const purchaseUnit = String(orderedItem?.unit || material.purchaseUnit || stockUnit).trim();
+  const conversionFactor = Number(
+    orderedItem?.conversionFactorToStockUnit ??
+    (purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? 1 : material.purchaseToStockFactor || 0),
+  );
+  if (orderedItem?.stockUnit && String(orderedItem.stockUnit).toLowerCase() !== stockUnit.toLowerCase()) throw new Error(`The purchase order stock unit no longer matches ${material.name}'s material setup.`);
+  if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) throw new Error(`Configure how many ${stockUnit} are in one ${purchaseUnit} for ${material.name} before receiving it.`);
+  if (input.purchaseUnit && input.purchaseUnit.toLowerCase() !== purchaseUnit.toLowerCase()) throw new Error(`Receive this material in ${purchaseUnit}, as set on the purchase order/material setup.`);
+  if (purchaseOrder && orderedItem) {
+    const previousLots = await RawMaterialLot.find({ purchaseOrder: purchaseOrder._id, rawMaterial: material._id }).select("receivedQuantity receivedPurchaseQuantity purchaseUnit unit").lean();
+    const receivedSoFar = previousLots.reduce((sum, lot: any) => {
+      const recordedUnit = String(lot.purchaseUnit || lot.unit || stockUnit);
+      if (recordedUnit.toLowerCase() !== purchaseUnit.toLowerCase()) throw new Error(`Existing receipts for ${material.name} use ${recordedUnit}; resolve that unit mismatch before receiving more.`);
+      return sum + Number(lot.receivedPurchaseQuantity ?? lot.receivedQuantity ?? 0);
+    }, 0);
+    const remaining = Number(orderedItem.quantity) - receivedSoFar;
+    if (receivedQuantity > remaining + 0.000001) throw new Error(`Received quantity exceeds the open quantity on ${purchaseOrder.poNumber}. Remaining: ${Number(remaining.toFixed(3))} ${purchaseUnit}.`);
+  }
+  if (!hasActualCost) {
+    if (Number(orderedItem?.unitPrice || 0) > 0) unitCost = Number(orderedItem.unitPrice);
+    else {
+      const supplierOffer: any = await SupplierMaterial.findOne({ supplier: input.supplier, rawMaterial: material._id, status: "Active", unitPrice: { $gt: 0 } }).select("unitPrice priceUnit").lean();
+      const offerUnit = String(supplierOffer?.priceUnit || stockUnit);
+      unitCost = supplierOffer
+        ? Number(supplierOffer.unitPrice) * (offerUnit.toLowerCase() === purchaseUnit.toLowerCase() ? 1 : offerUnit.toLowerCase() === stockUnit.toLowerCase() ? conversionFactor : 0)
+        : Number(material.costPerUnit || 0) * conversionFactor;
+    }
+  }
+  const receivedStockQuantity = Number((receivedQuantity * conversionFactor).toFixed(6));
+  const stockUnitCost = Number((unitCost / conversionFactor).toFixed(6));
   const lotNumber = input.lotNumber?.trim().toUpperCase() || `LOT-${new Date().getFullYear()}-${String((await RawMaterialLot.countDocuments()) + 1).padStart(5, "0")}`;
   const year = new Date().getFullYear();
   const grnNumber = `GRN-${year}-${String((await RawMaterialLot.countDocuments()) + 1).padStart(5, "0")}`;
-  const lot = await RawMaterialLot.create({ grnNumber, lotNumber, rawMaterial: material._id, supplier: input.supplier, purchaseOrder: purchaseOrder?._id, receivedQuantity, availableQuantity: receivedQuantity, unit: material.unit, unitCost, receivedAt: input.receivedAt ? new Date(input.receivedAt) : new Date(), expiresAt: input.expiresAt ? new Date(input.expiresAt) : undefined, status: input.status || "available", notes: input.notes || "" });
+  const conversionNote = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : `Received ${receivedQuantity} ${purchaseUnit}; posted ${receivedStockQuantity} ${stockUnit} at ${stockUnitCost.toLocaleString("en-RW")} RWF/${stockUnit}.`;
+  const notes = [conversionNote, String(input.notes || "").trim()].filter(Boolean).join("\n");
+  const lot = await RawMaterialLot.create({ grnNumber, lotNumber, rawMaterial: material._id, supplier: input.supplier, purchaseOrder: purchaseOrder?._id, receivedQuantity: receivedStockQuantity, availableQuantity: receivedStockQuantity, unit: stockUnit, receivedPurchaseQuantity: receivedQuantity, purchaseUnit, conversionFactorToStockUnit: conversionFactor, purchaseUnitCost: unitCost, unitCost: stockUnitCost, receivedAt: input.receivedAt ? new Date(input.receivedAt) : new Date(), expiresAt: input.expiresAt ? new Date(input.expiresAt) : undefined, status: input.status || "available", notes });
   if (lot.status === "available") await addStock({ rawMaterial: material._id.toString(), quantity: lot.receivedQuantity, unitCost: lot.unitCost, lotNumber: lot.lotNumber, type: "Purchase", referenceType: purchaseOrder ? "PurchaseOrder" : "Manual", referenceId: purchaseOrder?._id?.toString(), purchaseOrder: purchaseOrder?._id?.toString(), reason: `Lot ${lot.lotNumber} received`, notes: lot.notes });
   if (input.updateSupplierPrice && hasActualCost) {
-    await SupplierMaterial.findOneAndUpdate({ supplier: input.supplier, rawMaterial: material._id }, { $set: { unitPrice: unitCost, status: "Active" } }, { new: true });
+    await SupplierMaterial.findOneAndUpdate({ supplier: input.supplier, rawMaterial: material._id }, { $set: { unitPrice: unitCost, priceUnit: purchaseUnit, status: "Active" } }, { new: true });
   }
   if (purchaseOrder) {
-    const receipts = await RawMaterialLot.aggregate([{ $match: { purchaseOrder: purchaseOrder._id } }, { $group: { _id: "$rawMaterial", quantity: { $sum: "$receivedQuantity" } } }]);
-    const receivedByMaterial = new Map(receipts.map((item) => [String(item._id), Number(item.quantity)]));
-    purchaseOrder.status = purchaseOrder.items.every((item: any) => Number(receivedByMaterial.get(String(item.rawMaterial)) || 0) >= Number(item.quantity)) ? "received" : "partially_received";
+    const receipts = await RawMaterialLot.find({ purchaseOrder: purchaseOrder._id }).select("rawMaterial receivedQuantity receivedPurchaseQuantity purchaseUnit unit").lean();
+    purchaseOrder.status = purchaseOrder.items.every((item: any) => {
+      const itemUnit = String(item.unit || stockUnit);
+      const received = receipts.filter((receipt: any) => String(receipt.rawMaterial) === String(item.rawMaterial)).reduce((sum, receipt: any) => {
+        const recordedUnit = String(receipt.purchaseUnit || receipt.unit || itemUnit);
+        return recordedUnit.toLowerCase() === itemUnit.toLowerCase() ? sum + Number(receipt.receivedPurchaseQuantity ?? receipt.receivedQuantity ?? 0) : sum;
+      }, 0);
+      return received + 0.000001 >= Number(item.quantity);
+    }) ? "received" : "partially_received";
     await purchaseOrder.save();
   }
-  return RawMaterialLot.findById(lot._id).populate("rawMaterial", "name code unit packSizes").populate("supplier", "name code");
+  return RawMaterialLot.findById(lot._id).populate("rawMaterial", "name code unit purchaseUnit purchaseToStockFactor packSizes").populate("supplier", "name code");
 }
 
 export async function releaseLot(rawMaterialId: string, lotId: string) {
@@ -67,12 +94,12 @@ export async function releaseLot(rawMaterialId: string, lotId: string) {
   await addStock({ rawMaterial: rawMaterialId, quantity: lot.availableQuantity, unitCost: lot.unitCost, lotNumber: lot.lotNumber, type: "Purchase", referenceType: "Manual", referenceId: undefined, reason: `Lot ${lot.lotNumber} released after quality check`, notes: lot.notes });
   lot.status = "available";
   await lot.save();
-  return RawMaterialLot.findById(lot._id).populate("rawMaterial", "name code unit packSizes").populate("supplier", "name code");
+  return RawMaterialLot.findById(lot._id).populate("rawMaterial", "name code unit purchaseUnit purchaseToStockFactor packSizes").populate("supplier", "name code");
 }
 
 export async function getLotTrace(lotId: string) {
   if (!mongoose.Types.ObjectId.isValid(lotId)) throw new Error("Invalid material lot.");
-  const lot = await RawMaterialLot.findById(lotId).populate("rawMaterial", "name code unit packSizes").populate("supplier", "name code").lean();
+  const lot = await RawMaterialLot.findById(lotId).populate("rawMaterial", "name code unit purchaseUnit purchaseToStockFactor packSizes").populate("supplier", "name code").lean();
   if (!lot) throw new Error("Material lot not found.");
   const transactions = await InventoryTransaction.find({ rawMaterial: lot.rawMaterial?._id || lot.rawMaterial, lotNumber: lot.lotNumber })
     .sort({ transactionDate: 1, createdAt: 1 })
