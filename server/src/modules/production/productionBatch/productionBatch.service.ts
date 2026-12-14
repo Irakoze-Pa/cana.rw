@@ -178,12 +178,6 @@ async function snapshotCompletedBatchCost(
   if (!batchOutputs.length && batch.product) {
     outputPacksByProduct.set(String(batch.product?._id || batch.product), finishedPackCount);
   }
-  const packagingQuantityByMaterial = (rawMaterialId: string) => {
-    const targetProductId = targetByRawMaterial.get(rawMaterialId);
-    return targetProductId
-      ? Number(outputPacksByProduct.get(targetProductId) || 0)
-      : finishedPackCount;
-  };
   const fallbackMaterials = new Set<string>();
   const netQuantityByRawMaterial = new Map<string, number>();
   const netValueByRawMaterial = new Map<string, number>();
@@ -200,6 +194,17 @@ async function snapshotCompletedBatchCost(
     netValueByRawMaterial.set(key, Number(netValueByRawMaterial.get(key) || 0) + sign * transactionValue);
     if (!transactionSnapshotByRawMaterial.has(key)) transactionSnapshotByRawMaterial.set(key, transaction);
   });
+  const packagingQuantityByMaterial = (rawMaterialId: string) => {
+    // When packaging was actually issued, its movement is the source of truth.
+    // Output-weight-derived pack counts can differ from the number of
+    // containers or stickers used on a batch-specific recipe.
+    const netIssuedQuantity = Math.max(0, Number(netQuantityByRawMaterial.get(rawMaterialId) || 0));
+    if (netIssuedQuantity > 0) return netIssuedQuantity;
+    const targetProductId = targetByRawMaterial.get(rawMaterialId);
+    return targetProductId
+      ? Number(outputPacksByProduct.get(targetProductId) || 0)
+      : finishedPackCount;
+  };
   const missingPrices = materialIds.filter((id) => {
     const isPackaging = packagingMaterialIdSet.has(id);
     const issuedQuantity = Math.max(0, Number(netQuantityByRawMaterial.get(id) || 0));
@@ -267,7 +272,7 @@ async function snapshotCompletedBatchCost(
         unitPrice: roundNumber(unitPrice),
         totalCost: roundNumber(!isPackaging && usesIssuedCost ? issuedValue : quantity * unitPrice),
         priceSource,
-        quantitySource: isPackaging ? "pack_output" : "actual_issue",
+        quantitySource: isPackaging && issuedQuantity <= 0 ? "pack_output" : "actual_issue",
         ...(usesHistoricalCost && historical?.supplier ? { supplier: historical.supplier } : {}),
         ...(!usesIssuedCost && !usesHistoricalCost && pricing?.supplier ? { supplier: pricing.supplier } : {}),
         ...(!usesIssuedCost && !usesHistoricalCost && pricing?.supplierName ? { supplierName: pricing.supplierName } : {}),

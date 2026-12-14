@@ -454,6 +454,49 @@ export default function SupplierPaymentsPage() {
         "success",
       );
     } catch (cause) {
+      if (isCheque && form.chequeNumber.trim()) {
+        try {
+          const latest = await api.get<{ data: Payment[] }>("/supplier-payments");
+          const currentAllocations = hasOrderAllocations
+            ? selectedOrderAllocations.map(({ order, amount }) => ({ purchaseOrder: order._id, amount: Number(amount.toFixed(2)) }))
+            : [];
+          const savedCheque = (latest.data.data || []).find((payment) => {
+            const paymentSupplierId = typeof payment.supplier === "string" ? payment.supplier : payment.supplier?._id;
+            if (
+              paymentSupplierId !== form.supplier ||
+              payment.method !== "bank_cheque" ||
+              payment.chequeStatus === "bounced" ||
+              payment.chequeStatus === "cancelled" ||
+              payment.chequeNumber?.trim().toLowerCase() !== form.chequeNumber.trim().toLowerCase() ||
+              payment.bankName?.trim().toLowerCase() !== form.bankName.trim().toLowerCase() ||
+              Number(payment.amount) !== Number(settlementAmount.toFixed(2)) ||
+              !payment.chequeDate ||
+              new Date(payment.chequeDate).toISOString().slice(0, 10) !== form.chequeDate
+            ) return false;
+            if (!hasOrderAllocations) return payment.openingPayable?._id === form.openingPayable;
+            const savedAllocations = payment.purchaseOrderAllocations?.length
+              ? payment.purchaseOrderAllocations.map((item) => ({ purchaseOrder: orderIdOf(item.purchaseOrder), amount: Number(item.amount.toFixed(2)) }))
+              : payment.purchaseOrder
+                ? [{ purchaseOrder: payment.purchaseOrder._id || "", amount: Number(payment.amount.toFixed(2)) }]
+                : [];
+            const sortAllocations = (items: Array<{ purchaseOrder: string; amount: number }>) => items.sort((left, right) => left.purchaseOrder.localeCompare(right.purchaseOrder));
+            return JSON.stringify(sortAllocations(savedAllocations)) === JSON.stringify(sortAllocations(currentAllocations));
+          });
+          if (savedCheque) {
+            setPayments(latest.data.data || []);
+            setPaymentOpen(false);
+            setForm(emptyPayment());
+            setOrderAllocationAmounts({});
+            setAllocationTarget("");
+            setPaymentError("");
+            await load();
+            toast(`Cheque ${savedCheque.paymentNumber} was already saved. The settlement page has been refreshed.`, "success");
+            return;
+          }
+        } catch {
+          // Keep the original save error when the reconciliation check cannot reach the API.
+        }
+      }
       setPaymentError(
         cause instanceof Error
           ? cause.message

@@ -7,12 +7,15 @@ import SupplierPayment, { SupplierOpeningPayable } from "./supplierPayment.model
 import { TreasuryAccount } from "../accounting/accounting.model";
 import { treasuryWorkspace } from "../accounting/accounting.service";
 import { authorizeArea, protect } from "../../middleware/auth.middleware";
+import { AppError } from "../../core/http";
 
 const router = Router();
 router.use(protect, authorizeArea("finance", "procurement"));
 const paymentMethods = ["cash", "bank_transfer", "bank_cheque", "mobile_money", "other"];
 const activeChequeStatuses = ["issued", "due", "deposited"];
 const committedChequeStatuses = [...activeChequeStatuses, "cleared"];
+const invalid = (message: string) => new AppError(400, "SUPPLIER_SETTLEMENT_INVALID", message);
+const conflict = (message: string) => new AppError(409, "SUPPLIER_SETTLEMENT_CONFLICT", message);
 const amountOf = (value: unknown) => Number(Number(value).toFixed(2));
 const nextNumber = async (prefix: string, model: mongoose.Model<any>, field: string) => {
   const year = new Date().getFullYear(); const numberPrefix = `${prefix}-${year}-`;
@@ -65,8 +68,8 @@ async function refreshDueCheques() {
 async function applyOpeningPayment(openingPayable: unknown, amount: number) {
   if (!openingPayable) return;
   const opening = await SupplierOpeningPayable.findById(openingPayable);
-  if (!opening || opening.status === "void") throw new Error("The opening payable is no longer available.");
-  if (amount > Number(opening.balance || 0) + 0.0001) throw new Error("Payment exceeds the remaining opening payable balance.");
+  if (!opening || opening.status === "void") throw invalid("The opening payable is no longer available.");
+  if (amount > Number(opening.balance || 0) + 0.0001) throw conflict("Payment exceeds the remaining opening payable balance.");
   opening.amountPaid = amountOf(Number(opening.amountPaid || 0) + amount); opening.balance = amountOf(Number(opening.amount) - Number(opening.amountPaid)); opening.status = opening.balance <= 0 ? "paid" : "partially_paid"; await opening.save();
 }
 
@@ -154,12 +157,12 @@ router.get("/supplier-accounts", async (_req, res, next) => {
 router.post("/opening-payables", async (req, res, next) => {
   try {
     const { supplier, amount, openingDate, dueDate, description, notes } = req.body || {};
-    if (!mongoose.Types.ObjectId.isValid(supplier)) throw new Error("Select a valid supplier.");
+    if (!mongoose.Types.ObjectId.isValid(supplier)) throw invalid("Select a valid supplier.");
     const openingAmount = amountOf(amount);
-    if (!Number.isFinite(openingAmount) || openingAmount <= 0) throw new Error("Opening payable must be greater than zero.");
-    if (openingDate && !Number.isFinite(new Date(openingDate).getTime())) throw new Error("Enter a valid opening date.");
-    if (dueDate && !Number.isFinite(new Date(dueDate).getTime())) throw new Error("Enter a valid due date.");
-    if (!(await Supplier.exists({ _id: supplier }))) throw new Error("Supplier not found.");
+    if (!Number.isFinite(openingAmount) || openingAmount <= 0) throw invalid("Opening payable must be greater than zero.");
+    if (openingDate && !Number.isFinite(new Date(openingDate).getTime())) throw invalid("Enter a valid opening date.");
+    if (dueDate && !Number.isFinite(new Date(dueDate).getTime())) throw invalid("Enter a valid due date.");
+    if (!(await Supplier.exists({ _id: supplier }))) throw invalid("Supplier not found.");
     const payable = await SupplierOpeningPayable.create({ openingNumber: await nextNumber("SOB", SupplierOpeningPayable, "openingNumber"), supplier, amount: openingAmount, balance: openingAmount, openingDate: openingDate ? new Date(openingDate) : new Date(), dueDate: dueDate ? new Date(dueDate) : undefined, description: String(description || "Opening supplier balance").trim() || "Opening supplier balance", notes: String(notes || "").trim() });
     res.status(201).json({ data: await SupplierOpeningPayable.findById(payable._id).populate("supplier", "name code phone").lean() });
   } catch (error) { next(error); }
@@ -172,26 +175,26 @@ router.post("/", async (req, res, next) => {
     const hasLegacyPO = Boolean(purchaseOrder);
     const hasPO = hasLegacyPO || inputAllocations.length > 0;
     const hasOpening = Boolean(openingPayable);
-    if (!mongoose.Types.ObjectId.isValid(supplier) || hasPO === hasOpening) throw new Error("Select a supplier and either purchase orders or one opening payable.");
-    if (hasLegacyPO && inputAllocations.length) throw new Error("Send either one legacy purchase order or purchase-order allocations, not both.");
-    if (hasLegacyPO && !mongoose.Types.ObjectId.isValid(purchaseOrder)) throw new Error("Select a valid purchase order.");
-    if (hasOpening && !mongoose.Types.ObjectId.isValid(openingPayable)) throw new Error("Select a valid opening payable.");
+    if (!mongoose.Types.ObjectId.isValid(supplier) || hasPO === hasOpening) throw invalid("Select a supplier and either purchase orders or one opening payable.");
+    if (hasLegacyPO && inputAllocations.length) throw invalid("Send either one legacy purchase order or purchase-order allocations, not both.");
+    if (hasLegacyPO && !mongoose.Types.ObjectId.isValid(purchaseOrder)) throw invalid("Select a valid purchase order.");
+    if (hasOpening && !mongoose.Types.ObjectId.isValid(openingPayable)) throw invalid("Select a valid opening payable.");
     const paidAmount = amountOf(amount);
-    if (!Number.isFinite(paidAmount) || paidAmount <= 0) throw new Error("Payment amount must be greater than zero.");
-    if (!paymentMethods.includes(method)) throw new Error("Select a valid payment method.");
+    if (!Number.isFinite(paidAmount) || paidAmount <= 0) throw invalid("Payment amount must be greater than zero.");
+    if (!paymentMethods.includes(method)) throw invalid("Select a valid payment method.");
     let normalizedAllocations: Array<{ purchaseOrder: mongoose.Types.ObjectId; amount: number }> = [];
     if (inputAllocations.length) {
       normalizedAllocations = inputAllocations.map((item: any) => {
         const orderId = String(item?.purchaseOrder || "");
         const allocationAmount = amountOf(item?.amount);
-        if (!mongoose.Types.ObjectId.isValid(orderId)) throw new Error("Each allocation must select a valid purchase order.");
-        if (!Number.isFinite(allocationAmount) || allocationAmount <= 0) throw new Error("Each selected purchase order needs an allocation greater than zero.");
+        if (!mongoose.Types.ObjectId.isValid(orderId)) throw invalid("Each allocation must select a valid purchase order.");
+        if (!Number.isFinite(allocationAmount) || allocationAmount <= 0) throw invalid("Each selected purchase order needs an allocation greater than zero.");
         return { purchaseOrder: new mongoose.Types.ObjectId(orderId), amount: allocationAmount };
       });
       const orderIds = normalizedAllocations.map((item) => String(item.purchaseOrder));
-      if (new Set(orderIds).size !== orderIds.length) throw new Error("A purchase order can only appear once in this settlement.");
+      if (new Set(orderIds).size !== orderIds.length) throw invalid("A purchase order can only appear once in this settlement.");
       const allocationTotal = amountOf(normalizedAllocations.reduce((sum, item) => sum + item.amount, 0));
-      if (Math.abs(allocationTotal - paidAmount) > 0.001) throw new Error("The cheque/payment total must equal the sum allocated to the selected purchase orders.");
+      if (Math.abs(allocationTotal - paidAmount) > 0.001) throw invalid("The cheque/payment total must equal the sum allocated to the selected purchase orders.");
     } else if (hasLegacyPO) {
       normalizedAllocations = [{ purchaseOrder: new mongoose.Types.ObjectId(purchaseOrder), amount: paidAmount }];
     }
@@ -201,48 +204,63 @@ router.post("/", async (req, res, next) => {
     // payment later without losing the supplier/payment history.
     let fundingAccount: any = null;
     if (treasuryAccount) {
-      if (!mongoose.Types.ObjectId.isValid(treasuryAccount)) throw new Error("Select a valid cash, bank or Mobile Money account.");
+      if (!mongoose.Types.ObjectId.isValid(treasuryAccount)) throw invalid("Select a valid cash, bank or Mobile Money account.");
       fundingAccount = await TreasuryAccount.findById(treasuryAccount).lean();
-      if (!fundingAccount || fundingAccount.status !== "active") throw new Error("Select an active payment account.");
+      if (!fundingAccount || fundingAccount.status !== "active") throw invalid("Select an active payment account.");
       const expectedType = method === "cash" ? "cash" : method === "mobile_money" ? "mobile_money" : "bank";
-      if (method !== "other" && fundingAccount.type !== expectedType) throw new Error("The selected account does not match the payment method.");
+      if (method !== "other" && fundingAccount.type !== expectedType) throw invalid("The selected account does not match the payment method.");
     }
     const isCheque = method === "bank_cheque";
-    if (isCheque && (!String(chequeNumber || "").trim() || !String(bankName || "").trim() || !chequeDate)) throw new Error("Cheque number, bank and maturity date are required.");
-    if (isCheque && !Number.isFinite(new Date(chequeDate).getTime())) throw new Error("Enter a valid cheque maturity date.");
+    if (isCheque && (!String(chequeNumber || "").trim() || !String(bankName || "").trim() || !chequeDate)) throw invalid("Cheque number, bank and maturity date are required.");
+    if (isCheque && !Number.isFinite(new Date(chequeDate).getTime())) throw invalid("Enter a valid cheque maturity date.");
+    if (isCheque) {
+      const chequeNumberValue = String(chequeNumber).trim();
+      const bankNameValue = String(bankName).trim();
+      const escapedBank = bankNameValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const duplicate = await SupplierPayment.findOne({
+        supplier,
+        method: "bank_cheque",
+        chequeNumber: new RegExp(`^${chequeNumberValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        bankName: new RegExp(`^${escapedBank}$`, "i"),
+        chequeDate: new Date(chequeDate),
+        amount: paidAmount,
+        chequeStatus: { $nin: ["bounced", "cancelled"] },
+      }).select("paymentNumber").lean();
+      if (duplicate) throw conflict(`This cheque is already recorded as ${duplicate.paymentNumber}. Refresh the supplier settlement page; do not issue it again.`);
+    }
     if (hasPO) {
       const orderIds = normalizedAllocations.map((item) => item.purchaseOrder);
       const [orders, committedPayments] = await Promise.all([
         PurchaseOrder.find({ _id: { $in: orderIds } }).select("_id supplier status poNumber").lean(),
         committedPaymentsForOrders(orderIds),
       ]);
-      if (orders.length !== orderIds.length) throw new Error("One or more selected purchase orders could not be found.");
+      if (orders.length !== orderIds.length) throw invalid("One or more selected purchase orders could not be found.");
       for (const allocation of normalizedAllocations) {
         const orderId = String(allocation.purchaseOrder);
         const order = orders.find((item: any) => String(item._id) === orderId) as any;
-        if (!order || String(order.supplier) !== String(supplier)) throw new Error("Every selected purchase order must belong to the selected supplier.");
-        if (!["received", "partially_received"].includes(order.status)) throw new Error(`Receive ${order.poNumber || "each purchase order"} before recording supplier settlement.`);
+        if (!order || String(order.supplier) !== String(supplier)) throw invalid("Every selected purchase order must belong to the selected supplier.");
+        if (!["received", "partially_received"].includes(order.status)) throw invalid(`Receive ${order.poNumber || "each purchase order"} before recording supplier settlement.`);
         const receivedValue = await receivedValueForPurchaseOrder(orderId);
         const committed = committedPayments.reduce((sum: number, payment: any) => sum + allocationForOrder(payment, orderId), 0);
         const remaining = amountOf(Math.max(0, receivedValue - committed));
-        if (receivedValue <= 0) throw new Error(`${order.poNumber || "This purchase order"} has no valued goods receipt to settle.`);
-        if (allocation.amount > remaining + 0.0001) throw new Error(`Allocation to ${order.poNumber || "a purchase order"} exceeds its available balance of ${remaining.toLocaleString("en-RW")} RWF.`);
+        if (receivedValue <= 0) throw invalid(`${order.poNumber || "This purchase order"} has no valued goods receipt to settle.`);
+        if (allocation.amount > remaining + 0.0001) throw conflict(`Allocation to ${order.poNumber || "a purchase order"} exceeds its available balance of ${remaining.toLocaleString("en-RW")} RWF.`);
       }
     } else {
       const opening = await SupplierOpeningPayable.findById(openingPayable);
-      if (!opening || String(opening.supplier) !== String(supplier)) throw new Error("The selected opening payable does not belong to this supplier.");
-      if (opening.status === "void") throw new Error("A void opening payable cannot receive payment.");
+      if (!opening || String(opening.supplier) !== String(supplier)) throw invalid("The selected opening payable does not belong to this supplier.");
+      if (opening.status === "void") throw invalid("A void opening payable cannot receive payment.");
       const pending = await SupplierPayment.aggregate([{ $match: { openingPayable: opening._id, chequeStatus: { $in: activeChequeStatuses } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]);
       const remaining = amountOf(Math.max(0, Number(opening.balance || 0) - Number(pending[0]?.total || 0)));
-      if (remaining <= 0) throw new Error("This opening payable is already fully settled or covered by pending cheques.");
-      if (paidAmount > remaining + 0.0001) throw new Error("Amount exceeds the opening balance not already covered by pending cheques.");
+      if (remaining <= 0) throw conflict("This opening payable is already fully settled or covered by pending cheques.");
+      if (paidAmount > remaining + 0.0001) throw conflict("Amount exceeds the opening balance not already covered by pending cheques.");
     }
     const now = new Date();
     const chequeStatus = isCheque ? (new Date(chequeDate).getTime() <= now.getTime() ? "due" : "issued") : "cleared";
     if (!isCheque && fundingAccount) {
       const workspace = await treasuryWorkspace();
       const available = Number((workspace.accounts as any[]).find((item) => String(item._id) === String(treasuryAccount))?.balance || 0);
-      if (paidAmount > available + 0.0001) throw new Error(`Insufficient funds in ${fundingAccount.name}. Available: ${available.toLocaleString("en-RW")} RWF.`);
+      if (paidAmount > available + 0.0001) throw conflict(`Insufficient funds in ${fundingAccount.name}. Available: ${available.toLocaleString("en-RW")} RWF.`);
     }
     if (!isCheque && hasOpening) await applyOpeningPayment(openingPayable, paidAmount);
     const paymentTarget = hasPO
@@ -255,14 +273,14 @@ router.post("/", async (req, res, next) => {
 
 router.patch("/:id/cheque-status", async (req, res, next) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new Error("Invalid cheque record.");
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw invalid("Invalid cheque record.");
     const status = String(req.body?.status || ""); const note = String(req.body?.note || "").trim();
-    if (!["due", "deposited", "cleared", "bounced", "cancelled"].includes(status)) throw new Error("Select a valid cheque action.");
+    if (!["due", "deposited", "cleared", "bounced", "cancelled"].includes(status)) throw invalid("Select a valid cheque action.");
     const payment = await SupplierPayment.findById(req.params.id);
-    if (!payment || payment.method !== "bank_cheque") throw new Error("Cheque record not found.");
+    if (!payment || payment.method !== "bank_cheque") throw new AppError(404, "SUPPLIER_CHEQUE_NOT_FOUND", "Cheque record not found.");
     const current = payment.chequeStatus || "cleared";
     if (status === "due") {
-      if (current !== "bounced") throw new Error("Only a bounced cheque can be reactivated.");
+      if (current !== "bounced") throw conflict("Only a bounced cheque can be reactivated.");
       payment.clearedAt = undefined;
       payment.depositedAt = undefined;
       payment.chequeStatus = "due";
@@ -271,41 +289,41 @@ router.patch("/:id/cheque-status", async (req, res, next) => {
       res.json({ data: await populatedPayment(payment._id) });
       return;
     }
-    if (["cleared", "bounced", "cancelled"].includes(current)) throw new Error(`A ${current} cheque cannot be changed.`);
-    if (status === "deposited" && !["issued", "due"].includes(current)) throw new Error("Only an issued or due cheque can be deposited.");
+    if (["cleared", "bounced", "cancelled"].includes(current)) throw conflict(`A ${current} cheque cannot be changed.`);
+    if (status === "deposited" && !["issued", "due"].includes(current)) throw conflict("Only an issued or due cheque can be deposited.");
     if (status === "cleared") {
       if (!payment.treasuryAccount) {
         const requestedAccount = req.body?.treasuryAccount;
         if (requestedAccount && mongoose.Types.ObjectId.isValid(requestedAccount)) payment.treasuryAccount = requestedAccount;
         else {
           const activeBanks = await TreasuryAccount.find({ type: "bank", status: "active" }).select("_id").lean();
-          if (activeBanks.length !== 1) throw new Error("Select the bank account from which this cheque cleared.");
+          if (activeBanks.length !== 1) throw invalid("Select the bank account from which this cheque cleared.");
           payment.treasuryAccount = activeBanks[0]._id;
         }
       }
       const account: any = await TreasuryAccount.findOne({ _id: payment.treasuryAccount, type: "bank", status: "active" }).lean();
-      if (!account) throw new Error("Select an active bank account for this cheque.");
+      if (!account) throw invalid("Select an active bank account for this cheque.");
       const workspace = await treasuryWorkspace();
       const available = Number((workspace.accounts as any[]).find((item) => String(item._id) === String(payment.treasuryAccount))?.balance || 0);
-      if (Number(payment.amount) > available + 0.0001) throw new Error(`Insufficient funds to clear this cheque. Available account balance: ${available.toLocaleString("en-RW")} RWF.`);
+      if (Number(payment.amount) > available + 0.0001) throw conflict(`Insufficient funds to clear this cheque. Available account balance: ${available.toLocaleString("en-RW")} RWF.`);
       const allocations = allocationsForPayment(payment);
       if (allocations.length) {
         const allocationTotal = amountOf(allocations.reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0));
-        if (Math.abs(allocationTotal - Number(payment.amount)) > 0.001) throw new Error("Cheque allocations no longer match the cheque amount.");
+        if (Math.abs(allocationTotal - Number(payment.amount)) > 0.001) throw invalid("Cheque allocations no longer match the cheque amount.");
         const orderIds = allocations.map((item: any) => new mongoose.Types.ObjectId(refId(item.purchaseOrder)));
         const [orders, committedPayments] = await Promise.all([
           PurchaseOrder.find({ _id: { $in: orderIds } }).select("_id supplier poNumber").lean(),
           committedPaymentsForOrders(orderIds, payment._id as mongoose.Types.ObjectId),
         ]);
-        if (orders.length !== orderIds.length) throw new Error("A purchase order linked to this cheque no longer exists.");
+        if (orders.length !== orderIds.length) throw invalid("A purchase order linked to this cheque no longer exists.");
         for (const allocation of allocations) {
           const orderId = refId(allocation.purchaseOrder);
           const order = orders.find((item: any) => String(item._id) === orderId) as any;
-          if (!order || String(order.supplier) !== String(payment.supplier)) throw new Error("A purchase order linked to this cheque no longer belongs to the supplier.");
+          if (!order || String(order.supplier) !== String(payment.supplier)) throw invalid("A purchase order linked to this cheque no longer belongs to the supplier.");
           const receivedValue = await receivedValueForPurchaseOrder(orderId);
           const committedByOthers = committedPayments.reduce((sum: number, item: any) => sum + allocationForOrder(item, orderId), 0);
           const availableForThisCheque = amountOf(Math.max(0, receivedValue - committedByOthers));
-          if (Number(allocation.amount) > availableForThisCheque + 0.0001) throw new Error(`Received-goods balance for ${order.poNumber || "a linked order"} is now below this cheque allocation.`);
+          if (Number(allocation.amount) > availableForThisCheque + 0.0001) throw conflict(`Received-goods balance for ${order.poNumber || "a linked order"} is now below this cheque allocation.`);
         }
       } else await applyOpeningPayment(payment.openingPayable, Number(payment.amount));
       payment.clearedAt = new Date(); payment.paidAt = payment.clearedAt;

@@ -218,8 +218,9 @@ export async function createMissingDeliveredInvoices() {
   };
 }
 async function validateReceiptTreasuryAccount(method: string, accountId?: string) {
-  if (!accountId || !mongoose.Types.ObjectId.isValid(accountId))
-    throw new Error("Select the receiving cash, bank, or mobile-money account.");
+  if (!accountId) return undefined;
+  if (!mongoose.Types.ObjectId.isValid(accountId))
+    throw new Error("Select a valid receiving account or leave it blank until treasury setup is ready.");
   const treasuryAccount = await TreasuryAccount.findById(accountId).lean();
   if (!treasuryAccount || treasuryAccount.status !== "active")
     throw new Error("Select an active receiving account.");
@@ -485,10 +486,15 @@ export async function updateCustomerCheque(paymentId: string, nextStatus: string
     if (!group.length || group.some((item) => !["received", "due", "deposited"].includes(item.chequeStatus))) throw new Error("This cheque has already been processed.");
     if (nextStatus === "deposited" && group.some((item) => !["received", "due"].includes(item.chequeStatus))) throw new Error("Only a received or due cheque can be deposited.");
     const now = new Date();
+    let clearingAccount: any = null;
     if (nextStatus === "cleared") {
-      if (!mongoose.Types.ObjectId.isValid(treasuryAccountId)) throw new Error("Select the CANAN bank account that received this cheque.");
-      const treasuryAccount = await TreasuryAccount.findOne({ _id: treasuryAccountId, type: "bank", status: "active" }).session(session);
-      if (!treasuryAccount) throw new Error("Select an active CANAN bank account for this cheque.");
+      const existingAccountId = group.find((item) => item.treasuryAccount)?.treasuryAccount;
+      const requestedAccountId = treasuryAccountId || (existingAccountId ? String(existingAccountId) : "");
+      if (requestedAccountId) {
+        if (!mongoose.Types.ObjectId.isValid(requestedAccountId)) throw new Error("Select a valid CANAN bank account or leave it blank until treasury setup is ready.");
+        clearingAccount = await TreasuryAccount.findOne({ _id: requestedAccountId, type: "bank", status: "active" }).session(session);
+        if (!clearingAccount) throw new Error("Select an active CANAN bank account for this cheque.");
+      }
       for (const allocation of group) {
         const receivable: any = allocation.invoice ? await Invoice.findById(allocation.invoice).session(session) : await CustomerOpeningBalance.findById(allocation.openingBalance).session(session);
         if (!receivable || receivable.status === "void") throw new Error("A receivable linked to this cheque is unavailable.");
@@ -498,7 +504,8 @@ export async function updateCustomerCheque(paymentId: string, nextStatus: string
         receivable.balance = Number((total - receivable.amountPaid).toFixed(2));
         receivable.status = receivable.balance <= 0 ? "paid" : "partially_paid";
         await receivable.save({ session });
-        allocation.status = "received"; allocation.clearedAt = now; allocation.treasuryAccount = treasuryAccount._id;
+        allocation.status = "received"; allocation.clearedAt = now;
+        if (clearingAccount) allocation.treasuryAccount = clearingAccount._id;
       }
     }
     for (const allocation of group) {

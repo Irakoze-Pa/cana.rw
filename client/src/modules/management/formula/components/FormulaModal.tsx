@@ -427,16 +427,18 @@ export default function FormulaModal({
         byMaterial.set(material._id, { material, quantity: Number(current?.quantity || 0) + output.packs, appliesToProduct: "" });
       });
 
-      const sticker = rawMaterials.find((item) => item.status === "Active" &&
-        /^Packaging\b/i.test(item.category || "") && /sticker|label/i.test(item.name) && productIdOf(item) === output.productId);
-      if (sticker) {
-        const current = byMaterial.get(sticker._id);
-        byMaterial.set(sticker._id, {
-          material: sticker,
-          quantity: Number(current?.quantity || 0) + output.packs,
-          appliesToProduct: output.productId,
-        });
-      } else missingStickerProducts.add(outputProduct.name);
+      if (!productName.includes("plaster")) {
+        const sticker = rawMaterials.find((item) => item.status === "Active" &&
+          /^Packaging\b/i.test(item.category || "") && /sticker|label/i.test(item.name) && productIdOf(item) === output.productId);
+        if (sticker) {
+          const current = byMaterial.get(sticker._id);
+          byMaterial.set(sticker._id, {
+            material: sticker,
+            quantity: Number(current?.quantity || 0) + output.packs,
+            appliesToProduct: output.productId,
+          });
+        } else missingStickerProducts.add(outputProduct.name);
+      }
     });
     return { items: [...byMaterial.values()], missingStickerProducts: [...missingStickerProducts] };
   }, [formulaPackCount, outputs, product, products, rawMaterials]);
@@ -1178,7 +1180,7 @@ export default function FormulaModal({
                       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-slate-950 text-white"><PackageCheck size={17}/></span>
                       <div>
                         <h3 className="text-sm font-bold text-slate-950">Automatic packaging</h3>
-                        <p className="mt-0.5 text-xs text-slate-500">Sticker stock and cost follow the finished product; other packaging is shared where applicable.</p>
+                        <p className="mt-0.5 text-xs text-slate-500">Packaging is calculated by finished pack. Wall Plaster uses bags only; other products use their assigned packaging and sticker.</p>
                       </div>
                     </div>
                     <div className="flex flex-wrap gap-2">

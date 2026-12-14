@@ -14,7 +14,8 @@ const normalize = (value: unknown) => String(value || "").trim().toLowerCase();
 
 export function packagingNamesForProduct(productName: string) {
   const name = normalize(productName);
-  if (name.includes("plaster")) return ["Imifuka", "Stickers"];
+  // Wall Plaster is packed in bags and does not use product stickers.
+  if (name.includes("plaster")) return ["Imifuka"];
   if (name.includes("wood glue")) return ["Utudobo", "Stickers"];
   return ["Indobo", "Stickers"];
 }
@@ -29,9 +30,9 @@ export function isProductionPackagingMaterial(material: { name?: string; categor
 }
 
 /**
- * Resolve pack materials for one finished product. A product-linked sticker
- * stock item is required for each finished product. Historical shared sticker
- * stock is left intact and is never silently assigned to a product.
+ * Resolve pack materials for one finished product. Sticker stock is required
+ * only for products that use a product-specific label. Historical shared
+ * sticker stock is left intact and is never silently assigned to a product.
  */
 export async function getPackagingMaterialsForProduct(productName: string, productId?: string) {
   const allPackaging = await RawMaterial.find({

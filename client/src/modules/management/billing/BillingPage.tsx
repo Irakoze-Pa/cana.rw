@@ -282,8 +282,21 @@ export default function BillingPage() {
       (opening) => opening._id === paymentForm.openingBalance,
     );
     const target = selectedInvoice || selectedOpening;
+    if (!target) {
+      setError("Select an invoice or opening balance before recording the payment.");
+      return;
+    }
+    const enteredAmount = Number(paymentForm.amount);
+    if (!Number.isFinite(enteredAmount) || enteredAmount <= 0) {
+      setError("Enter a payment amount greater than zero.");
+      return;
+    }
     if (selectedInvoice && Number(paymentForm.amount || 0) > availableForInvoice(selectedInvoice) + 0.0001) {
       setError("This invoice already has a pending cheque for part of its balance. Reduce the payment to the remaining available amount.");
+      return;
+    }
+    if (selectedOpening && enteredAmount > Number(selectedOpening.balance || 0) + 0.0001) {
+      setError("Payment cannot exceed the selected opening balance.");
       return;
     }
     const targetReference =
@@ -291,7 +304,7 @@ export default function BillingPage() {
       selectedOpening?.openingNumber ||
       "the selected balance";
     const remaining = target
-      ? Math.max(0, Number(target.balance) - Number(paymentForm.amount || 0))
+      ? Math.max(0, Number(selectedInvoice ? availableForInvoice(selectedInvoice) : target.balance) - Number(paymentForm.amount || 0))
       : 0;
     const outcome =
       remaining === 0
@@ -942,6 +955,7 @@ export default function BillingPage() {
     setSplitPayment(false);
     setSplitCustomer("");
     setSplitAllocations({});
+    setError("");
     setWorkspaceView("invoices");
     setPaymentForm((current) => ({
       ...current,
@@ -955,6 +969,7 @@ export default function BillingPage() {
     setSplitPayment(false);
     setSplitCustomer("");
     setSplitAllocations({});
+    setError("");
     setPaymentForm((current) => ({ ...current, invoice: "", openingBalance: "", amount: "" }));
     setPaymentOpen(true);
   };
@@ -1830,8 +1845,9 @@ export default function BillingPage() {
                   <X size={18} />
                 </button>
               </div>
+              {error && <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-800">{error}</p>}
               <div className="grid gap-3 p-4 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm sm:col-span-2"><input className="mt-0.5" type="checkbox" checked={splitPayment} onChange={(event) => { setSplitPayment(event.target.checked); setSplitCustomer(""); setPaymentForm({ ...paymentForm, invoice: "", openingBalance: "", amount: "" }); setSplitAllocations({}); }} /><span><b>Allocate one payment across invoices</b><small className="mt-0.5 block font-normal text-slate-500">Enter the payment total, choose one customer, and set the amount applied to each invoice. Cheques stay pending until cleared.</small></span></label>
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm sm:col-span-2"><input className="mt-0.5" type="checkbox" checked={splitPayment} onChange={(event) => { setSplitPayment(event.target.checked); setSplitCustomer(""); setError(""); setPaymentForm({ ...paymentForm, invoice: "", openingBalance: "", amount: "" }); setSplitAllocations({}); }} /><span><b>Allocate one payment across invoices</b><small className="mt-0.5 block font-normal text-slate-500">Enter the payment total, choose one customer, and set the amount applied to each invoice. Cheques stay pending until cleared.</small></span></label>
                 {splitPayment ? <>
                   <label className="text-xs font-bold text-slate-600 sm:col-span-2">Customer<select value={splitCustomer} onChange={(event) => { setSplitCustomer(event.target.value); setSplitAllocations({}); }} className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal"><option value="">Select customer</option>{customers.map((customer) => <option key={customer._id} value={customer._id}>{customer.businessName || customer.fullName}</option>)}</select></label>
                   <div className="space-y-2 sm:col-span-2">{splitCustomer && <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Outstanding invoices · select and allocate</p>}{splitCandidates.map((invoice) => { const available = availableForInvoice(invoice); const pendingCheque = pendingChequeForInvoice(invoice._id); return <label key={invoice._id} className="grid grid-cols-[auto_1fr_130px] items-center gap-2 rounded-xl border border-slate-200 p-3 text-sm"><input type="checkbox" checked={invoice._id in splitAllocations} onChange={(event) => setSplitAllocations((current) => { const next = { ...current }; if (event.target.checked) next[invoice._id] = String(available); else delete next[invoice._id]; return next; })} /><span><b>{invoice.invoiceNumber}</b><small className="block text-slate-500">Available {money(available)} RWF{pendingCheque > 0 ? ` · ${money(pendingCheque)} pending cheque` : ""}</small></span><input aria-label={`Amount for ${invoice.invoiceNumber}`} type="number" min="0.01" step="0.01" max={available} disabled={!(invoice._id in splitAllocations)} value={splitAllocations[invoice._id] || ""} onChange={(event) => setSplitAllocations((current) => ({ ...current, [invoice._id]: event.target.value }))} className="w-full rounded-lg border px-2 py-2 text-right disabled:bg-slate-100" /></label>; })}{splitCustomer && !splitCandidates.length && <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">This customer has no invoice balance available for this payment.</p>}</div>
@@ -1963,7 +1979,6 @@ export default function BillingPage() {
                   <option value="card">Card</option>
                 </select>
                 <select
-                    required
                     disabled={!treasuryAccounts.length}
                     value={paymentForm.treasuryAccount}
                     onChange={(event) =>
@@ -1976,8 +1991,8 @@ export default function BillingPage() {
                   >
                     <option value="">
                       {treasuryAccounts.length
-                        ? "Select receiving account (required)"
-                        : "No active receiving accounts configured"}
+                        ? "Receiving account (optional)"
+                        : "No active accounts — payment can still be recorded"}
                     </option>
                     {treasuryAccounts.map((item) => {
                       const compatible =
@@ -1995,7 +2010,8 @@ export default function BillingPage() {
                       );
                     })}
                   </select>
-                <p className="text-[11px] text-slate-500 sm:col-span-2">Choose where the money was received. This account receives the payment in treasury balances and the general ledger.</p>
+                <p className="text-[11px] text-slate-500 sm:col-span-2">Link the receipt to a cash, bank, or mobile-money account when treasury tracking is ready. This selection is optional.</p>
+                {!treasuryAccounts.length && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 sm:col-span-2">You can record this payment now. Treasury account tracking can be added when accounting setup is ready.</p>}
                 {paymentForm.method === "bank_cheque" && (
                   <>
                     <input
@@ -2065,7 +2081,7 @@ export default function BillingPage() {
                   className="rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm md:col-span-2"
                 />
                 <button
-                  disabled={saving || !paymentForm.treasuryAccount || !treasuryAccounts.length || (splitPayment && (Object.values(splitAllocations).filter((amount) => Number(amount) > 0).length < 2 || !splitCustomer || splitPaymentTotal <= 0 || splitDifference !== 0))}
+                  disabled={saving}
                   className="disabled:opacity-50 rounded-lg bg-slate-950 px-4 py-2.5 text-sm font-semibold text-white sm:col-span-2"
                 >
                   Record payment

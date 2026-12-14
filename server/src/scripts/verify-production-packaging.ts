@@ -79,8 +79,10 @@ async function verifyCompletedBatches() {
     const packaging = (batch.materialCostLines || []).filter((line: any) =>
       line.quantitySource === "pack_output",
     );
-    ensure(packaging.length === expected.length, `${batch.batchNo} has incomplete packaging cost lines.`);
 
+    // Completed batches are historical records. After a product's packaging
+    // rule changes, preserve any packaging actually costed on that batch while
+    // still requiring the current mandatory packaging lines.
     for (const name of expected) {
       const line = packaging.find((item: any) => normalize(item.rawMaterialName) === normalize(name));
       ensure(line, `${batch.batchNo} is missing the ${name} cost line.`);
