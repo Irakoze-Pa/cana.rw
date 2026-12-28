@@ -365,6 +365,8 @@ const ProductCard = ({
                 </span>
               </div>
 
+              <p className="mt-1 text-[10px] font-medium text-neutral-500">Price includes 18% VAT</p>
+
               {product.pricePerKg !== null &&
                 product.pricePerKg !== undefined && (
                   <p className="mt-1 text-[10px] font-bold text-neutral-600">

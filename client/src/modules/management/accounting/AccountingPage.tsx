@@ -74,6 +74,12 @@ type Summary = {
   payables: number;
   ownerLoans: number;
   taxPayable: number;
+  inputVatThisPeriod: number;
+  outputVatThisPeriod: number;
+  netVatThisPeriod: number;
+  inputVatCreditBalance: number;
+  vatPayable: number;
+  vatCreditBalance: number;
   entryCount: number;
   expenseBreakdown: StatementLine[];
 };
@@ -194,6 +200,12 @@ const emptySummary: Summary = {
   payables: 0,
   ownerLoans: 0,
   taxPayable: 0,
+  inputVatThisPeriod: 0,
+  outputVatThisPeriod: 0,
+  netVatThisPeriod: 0,
+  inputVatCreditBalance: 0,
+  vatPayable: 0,
+  vatCreditBalance: 0,
   entryCount: 0,
   expenseBreakdown: [],
 };
@@ -739,6 +751,9 @@ export default function AccountingPage() {
       details: [
         { label: "Period", value: `${from} to ${to}` },
         { label: "Turnover (excluding tax)", value: money(summary.revenue) },
+        { label: "Output VAT", value: money(summary.outputVatThisPeriod) },
+        { label: "Recoverable input VAT", value: money(summary.inputVatThisPeriod) },
+        { label: "Net VAT position", value: money(summary.netVatThisPeriod) },
         { label: "Expenses", value: money(summary.expenses) },
         { label: "Net result", value: money(summary.netProfit) },
       ],
@@ -1209,7 +1224,8 @@ function Overview({
     { label: "Owed to suppliers", value: summary.payables },
     { label: "Equipment value", value: summary.fixedAssets },
     { label: "Outstanding loans", value: summary.ownerLoans },
-    { label: "Tax payable", value: summary.taxPayable },
+    { label: "Other tax payable", value: summary.taxPayable },
+    { label: "VAT payable", value: summary.vatPayable },
   ];
   return (
     <>
@@ -1237,6 +1253,11 @@ function Overview({
           );
         })}
       </section>
+      <section className="grid gap-2 sm:grid-cols-3" aria-label="VAT position for selected period">
+        <VatMetric label="Output VAT on sales" value={summary.outputVatThisPeriod} detail={`Period · ${displayDate(from)} – ${displayDate(to)}`} loading={loading} />
+        <VatMetric label="Recoverable VAT on purchases" value={summary.inputVatThisPeriod} detail="Recorded supplier tax invoices" loading={loading} />
+        <VatMetric label={summary.netVatThisPeriod >= 0 ? "Net VAT before carry-forward" : "Input VAT credit this period"} value={Math.abs(summary.netVatThisPeriod)} detail={summary.netVatThisPeriod >= 0 ? "Output VAT less recoverable input VAT" : "Purchases exceeded sales VAT"} loading={loading} />
+      </section>
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         <div className="p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1262,7 +1283,7 @@ function Overview({
           </div>}
         </div>
       </section>
-      <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200 sm:grid-cols-3 xl:grid-cols-5">
         {supportingMetrics.map((metric) => (
           <article key={metric.label} className="min-w-0 bg-white px-3 py-2.5">
             <p className="truncate text-[9px] font-extrabold uppercase tracking-wide text-slate-500 sm:text-[10px]">
@@ -1382,6 +1403,10 @@ function FinanceLink({
       <ChevronRight size={16} className="ml-auto shrink-0 text-slate-400" />
     </Link>
   );
+}
+
+function VatMetric({ label, value, detail, loading }: { label: string; value: number; detail: string; loading: boolean }) {
+  return <article className="rounded-xl border border-slate-200 bg-white px-4 py-3"><p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">{label}</p><p className="mt-1 text-lg font-black tabular-nums text-slate-950">{loading ? "—" : `${compactMoney(value)} RWF`}</p><p className="mt-1 text-[10px] text-slate-500">{detail}</p></article>;
 }
 
 function PerformanceValue({

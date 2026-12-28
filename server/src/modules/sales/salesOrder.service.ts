@@ -9,6 +9,7 @@ import Inventory from "../inventory/inventory.model";
 import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import RawMaterial from "../raw-materials/rawMaterial.model";
 import RawMaterialLot from "../raw-materials/rawMaterialLot.model";
+import { extractVatFromGross, RW_STANDARD_VAT_RATE } from "../../utils/vat";
 import SalesOrder, {
   salesOrderStatuses,
   SalesOrderStatus,
@@ -170,6 +171,8 @@ export async function createSalesOrder(input: {
           item.unitPrice ?? Number(rawMaterial.costPerUnit || 0);
         if (!Number.isFinite(unitPrice) || unitPrice < 0)
           throw new Error("Unit price must be a non-negative number.");
+        const total = Number((item.quantity * unitPrice).toFixed(2));
+        const vatAmount = extractVatFromGross(total, "standard", RW_STANDARD_VAT_RATE);
         return {
           itemType: "raw_material" as const,
           rawMaterial: rawMaterial._id,
@@ -181,7 +184,10 @@ export async function createSalesOrder(input: {
           stockQuantity: Number(item.quantity),
           stockUnit: rawMaterial.unit,
           unitPrice,
-          total: Number((item.quantity * unitPrice).toFixed(2)),
+          total,
+          vatRate: RW_STANDARD_VAT_RATE,
+          vatAmount,
+          netTotal: Number((total - vatAmount).toFixed(2)),
         };
       }
       const productId = item.product;
@@ -209,6 +215,8 @@ export async function createSalesOrder(input: {
         item.unitPrice ?? Number(product.wholesalePrice ?? product.price);
       if (!Number.isFinite(unitPrice) || unitPrice < 0)
         throw new Error("Unit price must be a non-negative number.");
+      const total = Number((item.quantity * unitPrice).toFixed(2));
+      const vatAmount = extractVatFromGross(total, "standard", RW_STANDARD_VAT_RATE);
       return {
         itemType: "product" as const,
         product: product._id,
@@ -221,16 +229,16 @@ export async function createSalesOrder(input: {
         stockQuantity: stock.stockQuantity,
         stockUnit: stock.stockUnit,
         unitPrice,
-        total: Number((item.quantity * unitPrice).toFixed(2)),
+        total,
+        vatRate: RW_STANDARD_VAT_RATE,
+        vatAmount,
+        netTotal: Number((total - vatAmount).toFixed(2)),
       };
     }),
   );
-  const subtotal = Number(
-    items.reduce((sum, item) => sum + item.total, 0).toFixed(2),
-  );
-  const tax = input.tax ?? 0;
-  if (!Number.isFinite(tax) || tax < 0)
-    throw new Error("Tax cannot be negative.");
+  const subtotal = Number(items.reduce((sum, item) => sum + Number(item.netTotal || 0), 0).toFixed(2));
+  const tax = Number(items.reduce((sum, item) => sum + Number(item.vatAmount || 0), 0).toFixed(2));
+  const total = Number(items.reduce((sum, item) => sum + Number(item.total || 0), 0).toFixed(2));
   const {
     allowInactiveProducts: _allowInactiveProducts,
     initialStatus = "draft",
@@ -241,7 +249,7 @@ export async function createSalesOrder(input: {
     items,
     subtotal,
     tax,
-    total: Number((subtotal + tax).toFixed(2)),
+    total,
     status: initialStatus,
     statusHistory: [{ status: initialStatus }],
   };
@@ -280,7 +288,7 @@ export const listSalesOrders = () =>
     .lean();
 
 export const listCustomerSalesOrders = (customerId: string) =>
-  SalesOrder.find({ customer: customerId, status: { $ne: "draft" } })
+  SalesOrder.find({ customer: customerId, status: { $nin: ["draft", "cancelled"] } })
     .sort({ createdAt: -1 })
     .populate(
       "customer",
@@ -344,13 +352,17 @@ export async function updateSalesOrderPrices(
       throw new Error(`Enter a valid agreed price for ${item.productName}.`);
     item.unitPrice = Number(unitPrice);
     item.total = Number((item.quantity * Number(unitPrice)).toFixed(2));
+    item.vatRate = RW_STANDARD_VAT_RATE;
+    item.vatAmount = extractVatFromGross(item.total, "standard", RW_STANDARD_VAT_RATE);
+    item.netTotal = Number((item.total - item.vatAmount).toFixed(2));
   }
   order.subtotal = Number(
     order.items
-      .reduce((sum: number, item: { total: number }) => sum + item.total, 0)
+      .reduce((sum: number, item: any) => sum + Number(item.netTotal ?? (item.total - Number(item.vatAmount || 0))), 0)
       .toFixed(2),
   );
-  order.total = Number((order.subtotal + Number(order.tax || 0)).toFixed(2));
+  order.tax = Number(order.items.reduce((sum: number, item: any) => sum + Number(item.vatAmount || 0), 0).toFixed(2));
+  order.total = Number(order.items.reduce((sum: number, item: any) => sum + Number(item.total || 0), 0).toFixed(2));
   order.statusHistory.push({
     status: order.status,
     ...(performedBy && mongoose.Types.ObjectId.isValid(performedBy)

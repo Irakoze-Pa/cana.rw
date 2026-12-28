@@ -23,6 +23,7 @@ type Lot = {
   receivedQuantity?: number;
   unit?: string;
   unitCost?: number;
+  supplierPayableAmount?: number;
 };
 type OrderItem = { productName?: string };
 type Order = {
@@ -206,7 +207,7 @@ export default function GeneralActivityReportPage() {
           reference: lot.grnNumber || lot.lotNumber || "—",
           details: `${getName(lot.rawMaterial)} · ${getName(lot.supplier)}${relatedNumber(lot.purchaseOrder) ? ` · ${relatedNumber(lot.purchaseOrder)}` : ""}`,
           quantity: `${quantity(Number(lot.receivedQuantity || 0))} ${lot.unit || "kg"}`,
-          amount: Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0),
+          amount: Number(lot.supplierPayableAmount ?? Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0)),
         })),
         ...salesOrders.flatMap((order) => {
           const customer = order.customer?.businessName || order.customer?.fullName || "Customer";

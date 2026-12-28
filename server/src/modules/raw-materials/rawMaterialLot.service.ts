@@ -5,9 +5,10 @@ import { addStock } from "../inventory/inventory.service";
 import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import PurchaseOrder from "../purchaseOrders/purchaseOrder.model";
 import SupplierMaterial from "./supplierMaterial.model";
+import { calculateVatOnNet, normalizeVatTreatment, roundMoney, vatRateFor } from "../../utils/vat";
 
 export async function listLots(rawMaterialId?: string) { const query = rawMaterialId ? { rawMaterial: rawMaterialId } : {}; return RawMaterialLot.find(query).populate("rawMaterial", "name code unit purchaseUnit purchaseToStockFactor packSizes").populate("supplier", "name code").sort({ expiresAt: 1, receivedAt: -1 }).lean(); }
-export async function createLot(rawMaterialId: string, input: { supplier: string; purchaseOrder?: string; lotNumber?: string; receivedQuantity: number; purchaseUnit?: string; unitCost: number; updateSupplierPrice?: boolean; receivedAt?: string; expiresAt?: string; status?: LotStatus; notes?: string }) {
+export async function createLot(rawMaterialId: string, input: { supplier: string; purchaseOrder?: string; lotNumber?: string; receivedQuantity: number; purchaseUnit?: string; unitCost: number; updateSupplierPrice?: boolean; priceIncludesVat?: boolean; vatTreatment?: string; vatRate?: number; inputVatRecoverable?: boolean; vatInvoiceNumber?: string; vatInvoiceDate?: string; receivedAt?: string; expiresAt?: string; status?: LotStatus; notes?: string }) {
   if (!mongoose.Types.ObjectId.isValid(rawMaterialId)) throw new Error("Invalid raw material.");
   const material = await RawMaterial.findById(rawMaterialId);
   if (!material) throw new Error("Raw material not found.");
@@ -57,17 +58,43 @@ export async function createLot(rawMaterialId: string, input: { supplier: string
         : Number(material.costPerUnit || 0) * conversionFactor;
     }
   }
+  const vatTreatment = normalizeVatTreatment(input.vatTreatment);
+  const vatRate = vatRateFor(vatTreatment, input.vatRate);
+  const supplierPriceIncludesVat = Boolean(input.priceIncludesVat);
+  const inputVatRecoverable = Boolean(input.inputVatRecoverable) && vatRate > 0;
+  const vatInvoiceNumber = String(input.vatInvoiceNumber || "").trim();
+  if (inputVatRecoverable && !vatInvoiceNumber) {
+    throw new Error("Enter the supplier VAT/EBM invoice number before marking input VAT as recoverable.");
+  }
+  if (input.vatInvoiceDate && !Number.isFinite(new Date(input.vatInvoiceDate).getTime())) {
+    throw new Error("Enter a valid supplier VAT invoice date.");
+  }
+  const grossPurchaseUnitPrice = supplierPriceIncludesVat
+    ? unitCost
+    : roundMoney(unitCost * (1 + vatRate / 100));
+  const netPurchaseUnitPrice = supplierPriceIncludesVat && vatRate > 0
+    ? roundMoney(unitCost / (1 + vatRate / 100))
+    : unitCost;
+  const vatPerPurchaseUnit = vatRate > 0
+    ? roundMoney(grossPurchaseUnitPrice - netPurchaseUnitPrice)
+    : 0;
+  const inventoryPurchaseUnitCost = inputVatRecoverable
+    ? netPurchaseUnitPrice
+    : grossPurchaseUnitPrice;
+  const vatAmount = roundMoney(vatPerPurchaseUnit * receivedQuantity);
+  const supplierPayableAmount = roundMoney(grossPurchaseUnitPrice * receivedQuantity);
+  const recoverableVatAmount = inputVatRecoverable ? vatAmount : 0;
   const receivedStockQuantity = Number((receivedQuantity * conversionFactor).toFixed(6));
-  const stockUnitCost = Number((unitCost / conversionFactor).toFixed(6));
+  const stockUnitCost = Number((inventoryPurchaseUnitCost / conversionFactor).toFixed(6));
   const lotNumber = input.lotNumber?.trim().toUpperCase() || `LOT-${new Date().getFullYear()}-${String((await RawMaterialLot.countDocuments()) + 1).padStart(5, "0")}`;
   const year = new Date().getFullYear();
   const grnNumber = `GRN-${year}-${String((await RawMaterialLot.countDocuments()) + 1).padStart(5, "0")}`;
-  const conversionNote = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : `Received ${receivedQuantity} ${purchaseUnit}; posted ${receivedStockQuantity} ${stockUnit} at ${stockUnitCost.toLocaleString("en-RW")} RWF/${stockUnit}.`;
+  const conversionNote = `Supplier price ${unitCost.toLocaleString("en-RW")} RWF/${purchaseUnit} (${supplierPriceIncludesVat ? "VAT inclusive" : "VAT exclusive"}); inventory cost ${inventoryPurchaseUnitCost.toLocaleString("en-RW")} RWF/${purchaseUnit}${vatRate ? `; VAT ${vatRate}%${inputVatRecoverable ? " recoverable" : " included in cost"}` : ""}. Posted ${receivedStockQuantity.toLocaleString("en-RW")} ${stockUnit} at ${stockUnitCost.toLocaleString("en-RW")} RWF/${stockUnit}.`;
   const notes = [conversionNote, String(input.notes || "").trim()].filter(Boolean).join("\n");
-  const lot = await RawMaterialLot.create({ grnNumber, lotNumber, rawMaterial: material._id, supplier: input.supplier, purchaseOrder: purchaseOrder?._id, receivedQuantity: receivedStockQuantity, availableQuantity: receivedStockQuantity, unit: stockUnit, receivedPurchaseQuantity: receivedQuantity, purchaseUnit, conversionFactorToStockUnit: conversionFactor, purchaseUnitCost: unitCost, unitCost: stockUnitCost, receivedAt: input.receivedAt ? new Date(input.receivedAt) : new Date(), expiresAt: input.expiresAt ? new Date(input.expiresAt) : undefined, status: input.status || "available", notes });
+  const lot = await RawMaterialLot.create({ grnNumber, lotNumber, rawMaterial: material._id, supplier: input.supplier, purchaseOrder: purchaseOrder?._id, receivedQuantity: receivedStockQuantity, availableQuantity: receivedStockQuantity, unit: stockUnit, receivedPurchaseQuantity: receivedQuantity, purchaseUnit, conversionFactorToStockUnit: conversionFactor, purchaseUnitCost: unitCost, unitCost: stockUnitCost, supplierPayableAmount, vatTreatment, vatRate, supplierPriceIncludesVat, vatAmount, recoverableVatAmount, inputVatRecoverable, vatInvoiceNumber, vatInvoiceDate: input.vatInvoiceDate ? new Date(input.vatInvoiceDate) : undefined, receivedAt: input.receivedAt ? new Date(input.receivedAt) : new Date(), expiresAt: input.expiresAt ? new Date(input.expiresAt) : undefined, status: input.status || "available", notes });
   if (lot.status === "available") await addStock({ rawMaterial: material._id.toString(), quantity: lot.receivedQuantity, unitCost: lot.unitCost, lotNumber: lot.lotNumber, type: "Purchase", referenceType: purchaseOrder ? "PurchaseOrder" : "Manual", referenceId: purchaseOrder?._id?.toString(), purchaseOrder: purchaseOrder?._id?.toString(), reason: `Lot ${lot.lotNumber} received`, notes: lot.notes });
   if (input.updateSupplierPrice && hasActualCost) {
-    await SupplierMaterial.findOneAndUpdate({ supplier: input.supplier, rawMaterial: material._id }, { $set: { unitPrice: unitCost, priceUnit: purchaseUnit, status: "Active" } }, { new: true });
+    await SupplierMaterial.findOneAndUpdate({ supplier: input.supplier, rawMaterial: material._id }, { $set: { unitPrice: netPurchaseUnitPrice, priceUnit: purchaseUnit, status: "Active" } }, { new: true });
   }
   if (purchaseOrder) {
     const receipts = await RawMaterialLot.find({ purchaseOrder: purchaseOrder._id }).select("rawMaterial receivedQuantity receivedPurchaseQuantity purchaseUnit unit").lean();

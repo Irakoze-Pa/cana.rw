@@ -24,6 +24,9 @@ type Line = {
   unit: string;
   unitPrice: number;
   total: number;
+  netTotal?: number;
+  vatRate?: number;
+  vatAmount?: number;
 };
 type Invoice = {
   issueDate: string;
@@ -487,9 +490,9 @@ export default function BillingPage() {
             ? new Date(invoice.dueDate).toLocaleDateString("en-RW")
             : "On receipt",
         },
-        { label: "Subtotal", value: `${money(invoice.subtotal)} RWF` },
-        { label: "Additional tax", value: `${money(invoice.tax)} RWF` },
-        { label: "Invoice total", value: `${money(invoice.total)} RWF` },
+        { label: invoice.tax > 0 ? "Subtotal · VAT exclusive" : "Subtotal", value: `${money(invoice.subtotal)} RWF` },
+        { label: invoice.tax > 0 ? "Output VAT" : "Tax", value: `${money(invoice.tax)} RWF` },
+        { label: "Total including VAT", value: `${money(invoice.total)} RWF` },
         { label: "Amount paid", value: `${money(invoice.amountPaid)} RWF` },
         { label: "Balance due", value: `${money(invoice.balance)} RWF` },
       ],
@@ -497,8 +500,8 @@ export default function BillingPage() {
         headers: [
           "Description",
           "Quantity",
-          "Unit price (RWF)",
-          "Amount (RWF)",
+          invoice.tax > 0 ? "Unit price incl. VAT (RWF)" : "Unit price (RWF)",
+          invoice.tax > 0 ? "Amount incl. VAT (RWF)" : "Amount (RWF)",
         ],
         rows: (invoice.lines || []).map((line) => [
           line.productName,
@@ -1746,8 +1749,8 @@ export default function BillingPage() {
                       <tr>
                         <th className="px-4 py-3">Description</th>
                         <th className="px-4 py-3">Quantity</th>
-                        <th className="px-4 py-3 text-right">Unit price</th>
-                        <th className="px-4 py-3 text-right">Amount</th>
+                        <th className="px-4 py-3 text-right">{invoiceDetails.tax > 0 ? "Price incl. VAT" : "Unit price"}</th>
+                        <th className="px-4 py-3 text-right">{invoiceDetails.tax > 0 ? "Amount incl. VAT" : "Amount"}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1770,11 +1773,19 @@ export default function BillingPage() {
                     </tbody>
                     <tfoot className="border-t-2 border-slate-200 bg-slate-50">
                       <tr>
+                        <td colSpan={3} className="px-4 py-2 text-right text-sm text-slate-600">{invoiceDetails.tax > 0 ? "Subtotal · VAT exclusive" : "Subtotal"}</td>
+                        <td className="px-4 py-2 text-right font-semibold text-slate-800">{money(invoiceDetails.subtotal)} RWF</td>
+                      </tr>
+                      <tr>
+                        <td colSpan={3} className="px-4 py-2 text-right text-sm text-slate-600">Output VAT</td>
+                        <td className="px-4 py-2 text-right font-semibold text-slate-800">{money(invoiceDetails.tax)} RWF</td>
+                      </tr>
+                      <tr>
                         <td
                           colSpan={3}
                           className="px-4 py-3 text-right text-sm font-bold text-slate-700"
                         >
-                          Invoice total
+                          {invoiceDetails.tax > 0 ? "Total including VAT" : "Invoice total"}
                         </td>
                         <td className="px-4 py-3 text-right text-lg font-extrabold text-slate-950">
                           {money(invoiceDetails.total)} RWF

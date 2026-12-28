@@ -17,6 +17,8 @@ type Lot = {
   receivedQuantity: number;
   unit: string;
   unitCost?: number;
+  supplierPayableAmount?: number;
+  vatAmount?: number;
 };
 type Payment = {
   _id: string;
@@ -151,7 +153,7 @@ export default function ProcurementReportPage() {
         supplier: nameOf(lot.supplier),
         description: `${nameOf(lot.rawMaterial)}${poNumberOf(lot.purchaseOrder) ? ` · ${poNumberOf(lot.purchaseOrder)}` : ""}`,
         quantity: `${quantity(lot.receivedQuantity)} ${lot.unit || "kg"}`,
-        value: Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0),
+        value: Number(lot.supplierPayableAmount ?? Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0)),
         status: "Received",
         isPayment: false,
         isCleared: false,
@@ -176,7 +178,7 @@ export default function ProcurementReportPage() {
   }, [lots, payments, from, to, invalidRange]);
 
   const receiptValue = report.receipts.reduce(
-    (sum, lot) => sum + Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0),
+    (sum, lot) => sum + Number(lot.supplierPayableAmount ?? Number(lot.receivedQuantity || 0) * Number(lot.unitCost || 0)),
     0,
   );
   const clearedPayments = report.payments.filter(isCleared);

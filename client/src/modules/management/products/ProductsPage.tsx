@@ -80,7 +80,7 @@ function ProductsPage() {
           money(product.wholesalePrice ?? product.price),
         ]),
       },
-      notes: "Prices are per pack and reflect the current wholesale price in the CANA Paints catalogue. Contact CANA Paints for a current quotation and product availability.",
+      notes: "Prices are per pack, VAT inclusive at the standard 18% rate, and reflect the current wholesale price in the CANA Paints catalogue. Contact CANA Paints for a current quotation and product availability.",
       orientation: "portrait",
       theme: "corporate",
     });

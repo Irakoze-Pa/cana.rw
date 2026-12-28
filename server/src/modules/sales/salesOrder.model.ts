@@ -31,8 +31,13 @@ const itemSchema = new Schema(
     packSizeKg: { type: Number, min: 0 },
     stockQuantity: { type: Number, required: true, min: 0.0001 },
     stockUnit: { type: String, required: true, trim: true },
+    // Commercial prices remain VAT-inclusive as shown on the CANA catalogue/proforma.
     unitPrice: { type: Number, required: true, min: 0 },
     total: { type: Number, required: true, min: 0 },
+    // Revenue base used for accounting; VAT is extracted from the customer price.
+    netTotal: { type: Number, min: 0, default: 0 },
+    vatRate: { type: Number, min: 0, default: 18 },
+    vatAmount: { type: Number, min: 0, default: 0 },
     // Locked at delivery so profit reporting never changes when raw-material
     // prices or future production costs change.
     costPerUnit: { type: Number, default: 0, min: 0 },
@@ -96,6 +101,9 @@ export interface SalesOrderItem {
   stockUnit: string;
   unitPrice: number;
   total: number;
+  netTotal?: number;
+  vatRate?: number;
+  vatAmount?: number;
   costPerUnit?: number;
   costTotal?: number;
 }

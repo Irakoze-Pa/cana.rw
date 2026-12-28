@@ -41,6 +41,8 @@ type Order = {
     stockUnit?: string;
     unitPrice?: number;
     total?: number;
+    vatRate?: number;
+    vatAmount?: number;
   }[];
   createdAt: string;
 };
@@ -144,7 +146,9 @@ function printSalesOrder(order: Order) {
       ],
     },
     details: [
-      { label: "Order total", value: `${money(order.total)} RWF` },
+      { label: order.tax ? "Subtotal · VAT exclusive" : "Subtotal", value: `${money(order.subtotal ?? order.total)} RWF` },
+      { label: order.tax ? "Output VAT" : "Tax", value: `${money(order.tax || 0)} RWF` },
+      { label: "Total including VAT", value: `${money(order.total)} RWF` },
       { label: "Line items", value: order.items.length },
     ],
     table: {
@@ -152,8 +156,8 @@ function printSalesOrder(order: Order) {
         "Product",
         "Code",
         "Quantity",
-        "Unit price (RWF)",
-        "Amount (RWF)",
+        order.tax ? "Unit price incl. VAT (RWF)" : "Unit price (RWF)",
+        order.tax ? "Amount incl. VAT (RWF)" : "Amount (RWF)",
       ],
       rows: order.items.map((item) => [
         item.productName,
@@ -765,11 +769,11 @@ export default function SalesOrdersPage({
                       ),
                     )
                   }
-                  aria-label="Unit price in RWF"
+                  aria-label="Unit price including VAT in RWF"
                   placeholder={
                     line.itemType === "raw_material"
-                      ? "Price / unit (RWF)"
-                      : "Price / pack (RWF)"
+                      ? "Price / unit incl. VAT"
+                      : "Price / pack incl. VAT"
                   }
                   className="rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm"
                 />
@@ -1184,8 +1188,8 @@ export default function SalesOrdersPage({
                     <tr>
                       <th className="px-4 py-3">Item</th>
                       <th className="px-4 py-3">Quantity</th>
-                      <th className="px-4 py-3 text-right">Price</th>
-                      <th className="px-4 py-3 text-right">Amount</th>
+                      <th className="px-4 py-3 text-right">{detailsOrder.tax ? "Price incl. VAT" : "Unit price"}</th>
+                      <th className="px-4 py-3 text-right">{detailsOrder.tax ? "Amount incl. VAT" : "Amount"}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1220,11 +1224,19 @@ export default function SalesOrdersPage({
                   </tbody>
                   <tfoot className="border-t-2 border-slate-200 bg-slate-50">
                     <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right text-sm text-slate-600">Subtotal · VAT exclusive</td>
+                      <td className="px-4 py-2 text-right font-semibold text-slate-800">{money(detailsOrder.subtotal ?? detailsOrder.items.reduce((sum, item) => sum + Number(item.total ?? item.quantity * Number(item.unitPrice || 0)), 0))} RWF</td>
+                    </tr>
+                    <tr>
+                      <td colSpan={3} className="px-4 py-2 text-right text-sm text-slate-600">Output VAT</td>
+                      <td className="px-4 py-2 text-right font-semibold text-slate-800">{money(detailsOrder.tax || 0)} RWF</td>
+                    </tr>
+                    <tr>
                       <td
                         colSpan={3}
                         className="px-4 py-3 text-right text-sm font-bold text-slate-700"
                       >
-                        Order total
+                        Total including VAT
                       </td>
                       <td className="px-4 py-3 text-right text-lg font-extrabold text-slate-950">
                         {money(detailsOrder.total)} RWF
@@ -1339,7 +1351,7 @@ export default function SalesOrdersPage({
                     × {item.quantity}
                   </p>
                   <label className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                    Agreed price / {item.unit === "packs" ? "pack" : item.unit}
+                    Agreed price incl. VAT / {item.unit === "packs" ? "pack" : item.unit}
                     <input
                       autoFocus
                       required
@@ -1366,29 +1378,12 @@ export default function SalesOrdersPage({
                   </label>
                 </div>
               ))}
-              <div className="flex items-center justify-between border-t border-slate-100 pt-4">
-                <span className="text-sm font-bold text-slate-600">
-                  Agreed total
-                </span>
-                <strong className="text-xl font-extrabold text-slate-950">
-                  {money(
-                    pricingOrder.items.reduce(
-                      (sum, item) =>
-                        sum +
-                        item.quantity *
-                          Number(
-                            agreedPrices[
-                              item.itemType === "raw_material"
-                                ? `raw:${item.rawMaterial}`
-                                : `product:${item.product}`
-                            ] || 0,
-                          ),
-                      0,
-                    ),
-                  )}{" "}
-                  RWF
-                </strong>
-              </div>
+              {(() => {
+                const gross = pricingOrder.items.reduce((sum, item) => sum + item.quantity * Number(agreedPrices[item.itemType === "raw_material" ? `raw:${item.rawMaterial}` : `product:${item.product}`] || 0), 0);
+                const vat = gross * 18 / 118;
+                const subtotal = gross - vat;
+                return <div className="space-y-2 border-t border-slate-100 pt-4 text-sm"><div className="flex justify-between text-slate-600"><span>Subtotal · VAT exclusive</span><span>{money(subtotal)} RWF</span></div><div className="flex justify-between text-slate-600"><span>Output VAT included · 18%</span><span>{money(vat)} RWF</span></div><div className="flex justify-between border-t border-slate-200 pt-2 font-extrabold text-slate-950"><span>Total including VAT</span><span>{money(gross)} RWF</span></div></div>;
+              })()}
             </div>
             <footer className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4">
               <button

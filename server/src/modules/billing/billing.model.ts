@@ -18,6 +18,9 @@ const invoiceLineSchema = new Schema(
     unit: { type: String, required: true },
     unitPrice: { type: Number, required: true },
     total: { type: Number, required: true },
+    netTotal: { type: Number, min: 0, default: 0 },
+    vatRate: { type: Number, min: 0, default: 18 },
+    vatAmount: { type: Number, min: 0, default: 0 },
   },
   { _id: false },
 );

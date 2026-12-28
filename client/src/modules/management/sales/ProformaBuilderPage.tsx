@@ -103,6 +103,8 @@ export default function ProformaBuilderPage() {
       ),
     [lines],
   );
+  const includedVat = Number((total * 18 / 118).toFixed(2));
+  const netSubtotal = Number((total - includedVat).toFixed(2));
   const updateLine = (index: number, change: Partial<Line>) =>
     setLines((current) =>
       current.map((line, lineIndex) =>
@@ -159,7 +161,7 @@ export default function ProformaBuilderPage() {
         )
         .join(
           "",
-        )}</tbody></table><section class="total"><span>Total payable</span><span>${money(total)} RWF</span></section><div class="notes"><strong>Terms & notes</strong><br>${escapeHtml(notes)}</div><footer class="foot">${entity.name} · Quality · Service · Solutions</footer></main><script>window.onload=()=>window.print()</script></body></html>`,
+        )}</tbody></table><section style="margin:14px 0 0 auto;width:240px;font-size:9px"><div style="display:flex;justify-content:space-between;padding:3px 0"><span>Subtotal before VAT</span><span>${money(netSubtotal)} RWF</span></div><div style="display:flex;justify-content:space-between;padding:3px 0"><span>VAT included · 18%</span><span>${money(includedVat)} RWF</span></div></section><section class="total"><span>Total payable</span><span>${money(total)} RWF</span></section><div class="notes"><strong>Terms & notes</strong><br>${escapeHtml(notes)}</div><footer class="foot">${entity.name} · Quality · Service · Solutions</footer></main><script>window.onload=()=>window.print()</script></body></html>`,
     );
     popup.document.close();
   };
@@ -395,7 +397,9 @@ export default function ProformaBuilderPage() {
             ))}
           </div>
           <div className="mt-6 ml-auto max-w-xs border-t border-gray-200 pt-4 text-sm">
-            <div className="flex justify-between text-lg font-bold">
+            <div className="flex justify-between text-xs text-slate-600"><span>Subtotal before VAT</span><span>{money(netSubtotal)} RWF</span></div>
+            <div className="mt-1 flex justify-between text-xs text-slate-600"><span>VAT included · 18%</span><span>{money(includedVat)} RWF</span></div>
+            <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-lg font-bold">
               <span>Total payable</span>
               <span>{money(total)} RWF</span>
             </div>

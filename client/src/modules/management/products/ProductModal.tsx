@@ -1024,7 +1024,7 @@ function ProductModal({
                   text-gray-700
                 "
               >
-                Public retail price per pack
+                Public retail price per pack · VAT inclusive
               </label>
 
               <div className="relative">
@@ -1069,10 +1069,12 @@ function ProductModal({
                 </span>
               </div>
 
+              {Number(formData.price) > 0 && <p className="mt-2 text-xs text-gray-500">Before VAT: {Math.round(Number(formData.price) * 100 / 118).toLocaleString("en-RW")} RWF · included VAT: {Math.round(Number(formData.price) * 18 / 118).toLocaleString("en-RW")} RWF</p>}
+
               {!isScaffoldingProduct && (isWallMasterProduct || isPieceProduct || Number(formData.densityKgPerL) > 0) &&
                 Number(formData.price) >= 0 && (
                   <p className="mt-2 text-xs font-semibold text-emerald-700">
-                    Calculated price: {Math.round((Number(formData.price) / (isWallMasterProduct ? 30 : isPieceProduct ? Number(formData.packSizeKg) : Number(formData.unit.replace("L", "")) * Number(formData.densityKgPerL))) * 100) / 100} RWF per kg
+                    Calculated price incl. VAT: {Math.round((Number(formData.price) / (isWallMasterProduct ? 30 : isPieceProduct ? Number(formData.packSizeKg) : Number(formData.unit.replace("L", "")) * Number(formData.densityKgPerL))) * 100) / 100} RWF per kg
                   </p>
                 )}
             </div>
@@ -1122,9 +1124,10 @@ function ProductModal({
             </div>
 
             <div>
-              <label htmlFor="wholesalePrice" className="mb-2 block text-sm font-semibold text-gray-700">Wholesale / customer price per pack</label>
+              <label htmlFor="wholesalePrice" className="mb-2 block text-sm font-semibold text-gray-700">Wholesale / customer price per pack · VAT inclusive</label>
               <input id="wholesalePrice" name="wholesalePrice" type="number" min="0" value={formData.wholesalePrice} onChange={handleChange} disabled={loading} placeholder="Optional — defaults to retail price" className="w-full rounded-xl border border-gray-200 px-4 py-3 text-sm outline-none transition focus:border-gray-900 focus:ring-2 focus:ring-gray-100" />
               <p className="mt-1.5 text-xs text-gray-500">Used automatically for signed-in customer orders. Office staff may still agree a different final price.</p>
+              {Number(formData.wholesalePrice || formData.price) > 0 && <p className="mt-1 text-xs font-medium text-slate-600">Sales value before VAT: {Math.round(Number(formData.wholesalePrice || formData.price) * 100 / 118).toLocaleString("en-RW")} RWF · VAT portion: {Math.round(Number(formData.wholesalePrice || formData.price) * 18 / 118).toLocaleString("en-RW")} RWF</p>}
             </div>
 
           {/* DESCRIPTION */}

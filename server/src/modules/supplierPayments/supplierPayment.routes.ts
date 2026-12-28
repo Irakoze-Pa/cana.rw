@@ -103,7 +103,7 @@ router.get("/payable-orders", async (_req, res, next) => {
         .lean(),
       RawMaterialLot.aggregate([
         { $match: { purchaseOrder: { $exists: true, $ne: null }, excludeFromSupplierPayable: { $ne: true } } },
-        { $group: { _id: "$purchaseOrder", receivedTotal: { $sum: { $multiply: ["$receivedQuantity", "$unitCost"] } }, grnCount: { $sum: 1 }, lastReceivedAt: { $max: "$receivedAt" } } },
+        { $group: { _id: "$purchaseOrder", receivedTotal: { $sum: { $ifNull: ["$supplierPayableAmount", { $multiply: ["$receivedQuantity", "$unitCost"] }] } }, grnCount: { $sum: 1 }, lastReceivedAt: { $max: "$receivedAt" } } },
       ]),
       SupplierPayment.find({ $or: [{ purchaseOrder: { $exists: true } }, { "purchaseOrderAllocations.0": { $exists: true } }] })
         .select("supplier purchaseOrder purchaseOrderAllocations amount method chequeStatus")
@@ -130,7 +130,7 @@ router.get("/supplier-accounts", async (_req, res, next) => {
       Supplier.find().select("name code phone status").sort({ name: 1 }).lean(),
       RawMaterialLot.aggregate([
         { $match: { purchaseOrder: { $exists: true, $ne: null }, excludeFromSupplierPayable: { $ne: true } } },
-        { $group: { _id: { supplier: "$supplier", purchaseOrder: "$purchaseOrder" }, total: { $sum: { $multiply: ["$receivedQuantity", "$unitCost"] } } } },
+        { $group: { _id: { supplier: "$supplier", purchaseOrder: "$purchaseOrder" }, total: { $sum: { $ifNull: ["$supplierPayableAmount", { $multiply: ["$receivedQuantity", "$unitCost"] }] } } } },
       ]),
       SupplierOpeningPayable.find({ status: { $ne: "void" } }).select("supplier amount balance").lean(),
       SupplierPayment.find().select("supplier purchaseOrder purchaseOrderAllocations openingPayable amount method chequeStatus").lean(),

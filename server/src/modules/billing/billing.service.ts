@@ -146,6 +146,9 @@ export async function createInvoice(
             unit: string;
             unitPrice: number;
             total: number;
+            netTotal?: number;
+            vatRate?: number;
+            vatAmount?: number;
           }) => ({
             productName: item.productName,
             productCode: item.productCode,
@@ -153,6 +156,9 @@ export async function createInvoice(
             unit: item.unit,
             unitPrice: item.unitPrice,
             total: item.total,
+            netTotal: item.netTotal,
+            vatRate: item.vatRate,
+            vatAmount: item.vatAmount,
           }),
         ),
         subtotal: order.subtotal,
@@ -624,7 +630,7 @@ export async function listCustomerBilling(customerId: string) {
 
   const customer = new mongoose.Types.ObjectId(customerId);
   const [invoices, openingBalances, payments] = await Promise.all([
-    populateInvoice(Invoice.find({ customer }).sort({ createdAt: -1 })).lean(),
+    populateInvoice(Invoice.find({ customer, status: { $ne: "void" } }).sort({ createdAt: -1 })).lean(),
     CustomerOpeningBalance.find({ customer })
       .sort({ openingDate: -1, createdAt: -1 })
       .lean(),

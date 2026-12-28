@@ -68,6 +68,12 @@ export const accounts: Account[] = [
     group: "Inventory",
   },
   {
+    code: "1250",
+    name: "Recoverable input VAT",
+    type: "asset",
+    group: "Tax credits",
+  },
+  {
     code: "1210",
     name: "Finished-goods inventory",
     type: "asset",
@@ -94,6 +100,12 @@ export const accounts: Account[] = [
   {
     code: "2100",
     name: "Tax payable",
+    type: "liability",
+    group: "Statutory liabilities",
+  },
+  {
+    code: "2110",
+    name: "VAT payable",
     type: "liability",
     group: "Statutory liabilities",
   },
@@ -524,7 +536,54 @@ export async function buildLedger(): Promise<LedgerEntry[]> {
     entries.push(entry(`owner-loan-${loan._id}`, loan.openingDate || loan.createdAt, "Owner loan opening", loan.loanNumber, `${loan.lenderName} opening loan`, [line("3010", value, 0, "Pre-existing owner funding not added to current treasury"), line("2200", 0, value, loan.lenderName)]));
     for (const payment of loan.repayments || []) { const principal = amount(payment.principal); const interest = amount(payment.interest); const paid = principal + interest; if (paid) entries.push(entry(`loan-payment-${payment._id}`, payment.paymentDate, "Loan repayment", payment.paymentNumber, `${loan.lenderName} loan repayment`, [line("2200", principal, 0, "Principal repaid"), ...(interest ? [line("5300", interest, 0, "Loan interest")] : []), line(treasuryCode(payment.treasuryAccount?.type), 0, paid, payment.reference || "Loan payment")])); }
   }
-  for (const tax of taxLiabilities as any[]) { const assessed = amount(tax.assessedAmount); if (!assessed) continue; entries.push(entry(`tax-${tax._id}`, tax.createdAt, "Tax assessment", tax.taxNumber, `${String(tax.taxType).replace(/_/g, " ")} · ${tax.period}`, [line(tax.basis === "opening" ? "3010" : "5280", assessed, 0, tax.basis === "opening" ? "Opening tax obligation" : "Current-period tax expense"), line("2100", 0, assessed, tax.authority)])); for (const payment of tax.payments || []) { const paid = amount(payment.amount); if (paid) entries.push(entry(`tax-payment-${payment._id}`, payment.paymentDate, "Tax payment", payment.paymentNumber, `${tax.taxNumber} tax payment`, [line("2100", paid, 0, tax.authority), line(treasuryCode(payment.treasuryAccount?.type), 0, paid, payment.reference || "Tax payment")])); } }
+  for (const tax of taxLiabilities as any[]) {
+    const assessed = amount(tax.assessedAmount);
+    const isVat = tax.taxType === "vat";
+    if (assessed && (!isVat || tax.basis === "opening")) {
+      // Current VAT is calculated from sales invoices and recoverable purchase VAT.
+      // Posting a second assessment would duplicate that liability.
+      entries.push(
+        entry(
+          `tax-${tax._id}`,
+          tax.createdAt,
+          "Tax assessment",
+          tax.taxNumber,
+          `${String(tax.taxType).replace(/_/g, " ")} · ${tax.period}`,
+          [
+            line(
+              tax.basis === "opening" ? "3010" : "5280",
+              assessed,
+              0,
+              tax.basis === "opening" ? "Opening tax obligation" : "Current-period tax expense",
+            ),
+            line(isVat ? "2110" : "2100", 0, assessed, tax.authority),
+          ],
+        ),
+      );
+    }
+    for (const payment of tax.payments || []) {
+      const paid = amount(payment.amount);
+      if (!paid) continue;
+      entries.push(
+        entry(
+          `tax-payment-${payment._id}`,
+          payment.paymentDate,
+          "Tax payment",
+          payment.paymentNumber,
+          `${tax.taxNumber} tax payment`,
+          [
+            line(isVat ? "2110" : "2100", paid, 0, tax.authority),
+            line(
+              treasuryCode(payment.treasuryAccount?.type),
+              0,
+              paid,
+              payment.reference || "Tax payment",
+            ),
+          ],
+        ),
+      );
+    }
+  }
   for (const asset of fixedAssets as any[]) {
     const value = amount(asset.openingValue);
     if (!value) continue;
@@ -638,7 +697,7 @@ export async function buildLedger(): Promise<LedgerEntry[]> {
         [
           line("1100", total, 0, customer),
           line("4000", 0, Math.max(0, total - tax), "Revenue recognised"),
-          ...(tax ? [line("2100", 0, tax, "Output tax")] : []),
+          ...(tax ? [line("2110", 0, tax, "Output VAT")] : []),
         ],
       ),
     );
@@ -724,7 +783,11 @@ export async function buildLedger(): Promise<LedgerEntry[]> {
   }
   for (const lot of lots as any[]) {
     const value = amount(lot.receivedQuantity) * amount(lot.unitCost);
-    if (!value) continue;
+    const inputVat = amount(lot.recoverableVatAmount);
+    const payable = lot.supplierPayableAmount === undefined
+      ? value
+      : amount(lot.supplierPayableAmount);
+    if (!value && !inputVat && !payable) continue;
     const material = lot.rawMaterial?.name || "Raw material";
     const supplier = lot.supplier?.name || "Supplier";
     const excludePayable = Boolean(lot.excludeFromSupplierPayable);
@@ -737,10 +800,11 @@ export async function buildLedger(): Promise<LedgerEntry[]> {
         `${material} received from ${supplier}`,
         [
           line("1200", value, 0, material),
+          ...(inputVat ? [line("1250", inputVat, 0, "Recoverable input VAT")] : []),
           line(
             excludePayable ? "3010" : "2000",
             0,
-            value,
+            payable,
             excludePayable
               ? lot.payableExclusionReason || "Inventory retained without supplier debt"
               : supplier,
@@ -1084,6 +1148,18 @@ export function accountingSummary(
   const byCode = Object.fromEntries(
     asAt.map((item) => [item.code, item.debitBalance - item.creditBalance]),
   );
+  const vatMovement = (items: LedgerEntry[], source: string, accountCode: string, side: "debit" | "credit") =>
+    amount(
+      items
+        .filter((item) => item.source === source)
+        .flatMap((item) => item.lines)
+        .filter((item) => item.accountCode === accountCode)
+        .reduce((sum, item) => sum + (side === "debit" ? item.debit - item.credit : item.credit - item.debit), 0),
+    );
+  const inputVatThisPeriod = vatMovement(periodEntries, "Goods received", "1250", "debit");
+  const outputVatThisPeriod = vatMovement(periodEntries, "Sales invoice", "2110", "credit");
+  const inputVatCreditBalance = amount(Math.max(0, byCode["1250"] || 0));
+  const vatNetPosition = amount(-(byCode["2110"] || 0) - (byCode["1250"] || 0));
   return {
     revenue,
     expenses,
@@ -1098,6 +1174,12 @@ export function accountingSummary(
     payables: amount(-(byCode["2000"] || 0)),
     ownerLoans: amount(-(byCode["2200"] || 0)),
     taxPayable: amount(-(byCode["2100"] || 0)),
+    inputVatThisPeriod,
+    outputVatThisPeriod,
+    netVatThisPeriod: amount(outputVatThisPeriod - inputVatThisPeriod),
+    inputVatCreditBalance,
+    vatPayable: amount(Math.max(0, vatNetPosition)),
+    vatCreditBalance: amount(Math.max(0, -vatNetPosition)),
     entryCount: periodEntries.length,
   };
 }
