@@ -13,6 +13,13 @@ export interface IPurchaseOrderItem {
   stockUnit?: string;
   conversionFactorToStockUnit?: number;
   unitPrice: number;
+  vatTreatment?: "standard" | "zero_rated" | "exempt" | "out_of_scope";
+  vatRate?: number;
+  priceIncludesVat?: boolean;
+  inputVatRecoverable?: boolean;
+  packSize?: number;
+  netTotal?: number;
+  taxAmount?: number;
   total: number;
 }
 
@@ -92,6 +99,24 @@ const purchaseOrderItemSchema =
         default: 0,
         min: 0,
       },
+
+      vatTreatment: {
+        type: String,
+        enum: ["standard", "zero_rated", "exempt", "out_of_scope"],
+        default: "standard",
+      },
+
+      vatRate: { type: Number, min: 0, max: 100, default: 18 },
+
+      priceIncludesVat: { type: Boolean, default: false },
+
+      inputVatRecoverable: { type: Boolean, default: false },
+
+      packSize: { type: Number, min: 0 },
+
+      netTotal: { type: Number, min: 0, default: 0 },
+
+      taxAmount: { type: Number, min: 0, default: 0 },
 
       total: {
         type: Number,

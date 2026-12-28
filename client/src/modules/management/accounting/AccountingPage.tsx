@@ -26,6 +26,7 @@ import { useConfirmation } from "@/context/confirmationContext";
 import { useToast } from "@/context/toastContext";
 import api from "@/services/api";
 import { printCanaDocument } from "@/modules/management/utils/printCanaDocument";
+import YearEndReviewPanel from "./YearEndReviewPanel";
 
 type AccountType = "asset" | "liability" | "equity" | "revenue" | "expense";
 type Account = { code: string; name: string; type: AccountType; group: string };
@@ -179,7 +180,8 @@ type Tab =
   | "balance"
   | "ledger"
   | "trial"
-  | "journals";
+  | "journals"
+  | "closing";
 type DraftLine = {
   accountCode: string;
   debit: string;
@@ -325,12 +327,13 @@ export default function AccountingPage() {
     "ledger",
     "trial",
     "journals",
+    "closing",
   ].includes(requestedTab || "")
     ? (requestedTab as Tab)
     : "overview";
   const [tab, setTab] = useState<Tab>(initialTab);
-  const [from, setFrom] = useState(monthStart());
-  const [to, setTo] = useState(today());
+  const [from, setFrom] = useState(initialTab === "closing" ? `${new Date().getFullYear()}-01-01` : monthStart());
+  const [to, setTo] = useState(initialTab === "closing" ? `${new Date().getFullYear()}-12-31` : today());
   const [customPeriod, setCustomPeriod] = useState(false);
   const [summary, setSummary] = useState<Summary>(emptySummary);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -408,6 +411,12 @@ export default function AccountingPage() {
 
   const selectTab = (nextTab: Tab) => {
     setTab(nextTab);
+    if (nextTab === "closing") {
+      const year = new Date().getFullYear();
+      setFrom(`${year}-01-01`);
+      setTo(`${year}-12-31`);
+      setCustomPeriod(false);
+    }
     if (nextTab === "overview") setSearchParams({}, { replace: true });
     else setSearchParams({ tab: nextTab }, { replace: true });
   };
@@ -838,6 +847,7 @@ export default function AccountingPage() {
     { key: "assets", label: "Assets", icon: Factory },
   ];
   const reportTabs: { key: Tab; label: string; icon: React.ElementType }[] = [
+    { key: "closing", label: "Year-end review", icon: CheckCircle2 },
     { key: "balance", label: "Balance sheet", icon: Scale },
     { key: "ledger", label: "Ledger", icon: BookOpen },
     { key: "trial", label: "Trial balance", icon: Scale },
@@ -855,7 +865,7 @@ export default function AccountingPage() {
             Finance & accounting
           </h1>
           <p className="mt-1 text-xs font-medium text-slate-500">
-            {displayDate(from)} — {displayDate(to)}
+            {tab === "closing" ? "Annual close review" : `${displayDate(from)} — ${displayDate(to)}`}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -928,14 +938,14 @@ export default function AccountingPage() {
               New journal
             </button>
           )}
-          <button
+          {tab !== "closing" && <button
             type="button"
             onClick={printReport}
             className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:border-slate-950"
           >
             <Printer size={16} />
             Print
-          </button>
+          </button>}
           <button
             type="button"
             onClick={() => void load()}
@@ -975,7 +985,7 @@ export default function AccountingPage() {
           <span className="hidden h-5 w-px bg-slate-200 lg:block" />
           <AccountingTabs items={reportTabs} active={tab} select={selectTab} />
         </div>
-        <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+        {tab !== "closing" && <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
           <button type="button" onClick={() => moveMonth(-1)} aria-label="Previous month" className="rounded-md p-2 text-slate-600 hover:bg-white hover:text-slate-950"><ChevronLeft size={16}/></button>
           <label className="relative">
             <span className="sr-only">Accounting month</span>
@@ -985,7 +995,7 @@ export default function AccountingPage() {
           <button type="button" disabled={selectedMonth >= currentMonth} onClick={() => moveMonth(1)} aria-label="Next month" className="rounded-md p-2 text-slate-600 hover:bg-white hover:text-slate-950 disabled:cursor-not-allowed disabled:opacity-30"><ChevronRight size={16}/></button>
           {selectedMonth !== currentMonth && <button type="button" onClick={() => chooseMonth(currentMonth)} className="rounded-md bg-slate-950 px-2.5 py-2 text-[10px] font-bold text-white">This month</button>}
           <button type="button" onClick={() => setCustomPeriod((value) => !value)} className={`rounded-md px-2.5 py-2 text-[10px] font-bold ${customPeriod?"bg-red-50 text-red-700":"text-slate-500 hover:bg-white"}`}>Custom</button>
-        </div>
+        </div>}
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
           <p className="text-[10px] font-semibold text-slate-500"><b className="text-slate-800">Showing:</b> {displayDate(from)} — {displayDate(to)}{selectedMonth < currentMonth && !customPeriod ? " · Historical month" : ""}</p>
@@ -1084,6 +1094,7 @@ export default function AccountingPage() {
           onPost={postJournal}
         />
       )}
+      {tab === "closing" && <YearEndReviewPanel canReopen={canPostJournal} accountingStartDate={configuration?.startDate} />}
       {journalOpen && (
         <JournalModal
           accounts={accounts}

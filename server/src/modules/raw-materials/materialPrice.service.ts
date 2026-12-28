@@ -4,6 +4,7 @@ import Inventory from "../inventory/inventory.model";
 import "../suppliers/supplier.model";
 import RawMaterial from "./rawMaterial.model";
 import SupplierMaterial from "./supplierMaterial.model";
+import { supplierOfferPricePerStockUnit } from "./supplierMaterialPricing";
 
 export type MaterialPriceSource =
   | "supplier_offer"
@@ -54,7 +55,7 @@ export async function resolveCurrentMaterialPrices(
       status: "Active",
       unitPrice: { $gt: 0 },
     })
-      .select("rawMaterial supplier unitPrice priceUnit updatedAt")
+      .select("rawMaterial supplier unitPrice priceUnit packSize vatTreatment vatRate priceIncludesVat inputVatRecoverable updatedAt")
       .populate("supplier", "name code status")
       .sort({ updatedAt: -1, _id: -1 })
       .lean(),
@@ -81,16 +82,12 @@ export async function resolveCurrentMaterialPrices(
     if (!material) return;
 
     const offer: any = latestOfferById.get(id);
-    const offerPrice = Number(offer?.unitPrice || 0);
     const stockUnit = String(material.unit || "kg");
     const purchaseUnit = String(material.purchaseUnit || stockUnit);
     const conversionFactor = Number(material.purchaseToStockFactor || 1);
-    const offerPriceUnit = String(offer?.priceUnit || stockUnit);
-    const offerPricePerStockUnit = offerPriceUnit.toLowerCase() === stockUnit.toLowerCase()
-      ? offerPrice
-      : offerPriceUnit.toLowerCase() === purchaseUnit.toLowerCase() && conversionFactor > 0
-        ? offerPrice / conversionFactor
-        : 0;
+    const offerPricePerStockUnit = offer
+      ? supplierOfferPricePerStockUnit(offer, stockUnit, purchaseUnit, conversionFactor)
+      : 0;
     if (offerPricePerStockUnit > 0) {
       const supplier: any = offer.supplier;
       result.set(id, {

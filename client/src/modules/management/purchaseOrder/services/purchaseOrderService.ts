@@ -29,7 +29,27 @@ export interface PurchaseOrderItem {
 
   unit: string;
 
+  stockQuantity?: number;
+
+  stockUnit?: string;
+
+  conversionFactorToStockUnit?: number;
+
   unitPrice: number;
+
+  vatTreatment?: string;
+
+  vatRate?: number;
+
+  priceIncludesVat?: boolean;
+
+  inputVatRecoverable?: boolean;
+
+  packSize?: number;
+
+  netTotal?: number;
+
+  taxAmount?: number;
 
   total: number;
 }

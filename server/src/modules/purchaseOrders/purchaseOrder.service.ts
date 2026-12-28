@@ -4,6 +4,8 @@ import RawMaterial from "../raw-materials/rawMaterial.model";
 import Inventory from "../inventory/inventory.model";
 import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import SupplierMaterial from "../raw-materials/supplierMaterial.model";
+import { supplierOfferQuotedPricePerPurchaseUnit } from "../raw-materials/supplierMaterialPricing";
+import { calculateVatOnNet, extractVatFromGross, normalizeVatTreatment, roundMoney, vatRateFor } from "../../utils/vat";
 
 const preparePurchaseOrderItems = async (data: any) => {
   if (!data?.supplier || !Array.isArray(data.items) || data.items.length === 0) {
@@ -39,16 +41,23 @@ const preparePurchaseOrderItems = async (data: any) => {
       if (!Number.isFinite(conversionFactor) || conversionFactor <= 0) {
         throw new Error(`Configure how many ${stockUnit} are in one ${purchaseUnit} for ${material.name} before ordering it.`);
       }
-      const offerPriceUnit = String((offer as any).priceUnit || stockUnit).trim();
-      const offerUnitPrice = Number(offer.unitPrice ?? material.costPerUnit ?? 0);
-      const unitPrice = offerPriceUnit.toLowerCase() === purchaseUnit.toLowerCase()
+      const offerUnitPrice = supplierOfferQuotedPricePerPurchaseUnit(offer, stockUnit, purchaseUnit, conversionFactor);
+      const unitPrice = offerUnitPrice > 0 || Number(offer.unitPrice || 0) === 0
         ? offerUnitPrice
-        : offerPriceUnit.toLowerCase() === stockUnit.toLowerCase()
-          ? offerUnitPrice * conversionFactor
-          : NaN;
+        : NaN;
       if (!Number.isFinite(unitPrice) || unitPrice < 0) {
         throw new Error(`Update the supplier price for ${material.name} to use ${purchaseUnit} or ${stockUnit}.`);
       }
+      const vatTreatment = normalizeVatTreatment((offer as any).vatTreatment);
+      const vatRate = vatRateFor(vatTreatment, (offer as any).vatRate);
+      const priceIncludesVat = Boolean((offer as any).priceIncludesVat);
+      const inputVatRecoverable = Boolean((offer as any).inputVatRecoverable) && vatRate > 0;
+      const quotedLineAmount = roundMoney(quantity * unitPrice);
+      const taxAmount = priceIncludesVat
+        ? extractVatFromGross(quotedLineAmount, vatTreatment, vatRate)
+        : calculateVatOnNet(quotedLineAmount, vatTreatment, vatRate);
+      const netTotal = priceIncludesVat ? roundMoney(quotedLineAmount - taxAmount) : quotedLineAmount;
+      const payableTotal = priceIncludesVat ? quotedLineAmount : roundMoney(netTotal + taxAmount);
       return {
         rawMaterial: material._id,
         quantity,
@@ -57,7 +66,14 @@ const preparePurchaseOrderItems = async (data: any) => {
         stockUnit,
         conversionFactorToStockUnit: conversionFactor,
         unitPrice,
-        total: Number((quantity * unitPrice).toFixed(2)),
+        total: payableTotal,
+        netTotal,
+        taxAmount,
+        vatTreatment,
+        vatRate,
+        priceIncludesVat,
+        inputVatRecoverable,
+        packSize: (offer as any).priceUnit === "pack" ? Number((offer as any).packSize || 0) : undefined,
       };
     }),
   );
@@ -72,9 +88,9 @@ export const createPurchaseOrder = async (
 ) => {
   const preparedItems = await preparePurchaseOrderItems(data);
 
-  const subtotal = Number(
-    preparedItems.reduce((sum, item) => sum + item.total, 0).toFixed(2),
-  );
+  const subtotal = roundMoney(preparedItems.reduce((sum, item) => sum + item.netTotal, 0));
+  const tax = roundMoney(preparedItems.reduce((sum, item) => sum + item.taxAmount, 0));
+  const total = roundMoney(preparedItems.reduce((sum, item) => sum + item.total, 0));
   let poNumber = String(data.poNumber || "").trim().toUpperCase();
   if (!poNumber) {
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -86,8 +102,8 @@ export const createPurchaseOrder = async (
     poNumber,
     items: preparedItems,
     subtotal,
-    tax: 0,
-    total: subtotal,
+    tax,
+    total,
   });
 
   return purchaseOrder;
@@ -104,7 +120,9 @@ export const updatePurchaseOrder = async (id: string, data: any) => {
   }
 
   const preparedItems = await preparePurchaseOrderItems(data);
-  const subtotal = Number(preparedItems.reduce((sum, item) => sum + item.total, 0).toFixed(2));
+  const subtotal = roundMoney(preparedItems.reduce((sum, item) => sum + item.netTotal, 0));
+  const tax = roundMoney(preparedItems.reduce((sum, item) => sum + item.taxAmount, 0));
+  const total = roundMoney(preparedItems.reduce((sum, item) => sum + item.total, 0));
 
   purchaseOrder.set({
     supplier: data.supplier,
@@ -112,8 +130,8 @@ export const updatePurchaseOrder = async (id: string, data: any) => {
     expectedDeliveryDate: data.expectedDeliveryDate ? new Date(data.expectedDeliveryDate) : undefined,
     items: preparedItems,
     subtotal,
-    tax: 0,
-    total: subtotal,
+    tax,
+    total,
     notes: String(data.notes || "").trim() || undefined,
   });
   await purchaseOrder.save();

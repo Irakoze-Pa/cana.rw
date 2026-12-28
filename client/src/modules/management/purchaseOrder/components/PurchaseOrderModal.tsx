@@ -58,7 +58,7 @@ interface RawMaterial {
     | undefined;
   status?: "Active" | "Inactive";
 }
-interface SupplierMaterialOffer { supplier: string | Supplier; rawMaterial: string | RawMaterial; unitPrice: number; priceUnit?: string; status?: "Active" | "Inactive"; }
+interface SupplierMaterialOffer { supplier: string | Supplier; rawMaterial: string | RawMaterial; unitPrice: number; priceUnit?: string; packSize?: number; vatTreatment?: string; vatRate?: number; priceIncludesVat?: boolean; inputVatRecoverable?: boolean; status?: "Active" | "Inactive"; }
 
 interface PurchaseOrderItemForm {
   rawMaterial: string;
@@ -66,6 +66,12 @@ interface PurchaseOrderItemForm {
   unit: string;
   unitPrice: number;
   total: number;
+  vatTreatment?: string;
+  vatRate?: number;
+  priceIncludesVat?: boolean;
+  inputVatRecoverable?: boolean;
+  netTotal?: number;
+  taxAmount?: number;
 }
 
 export interface PurchaseOrderFormData {
@@ -101,12 +107,29 @@ const createEmptyItem = (): PurchaseOrderItemForm => ({
   unit: "",
   unitPrice: 0,
   total: 0,
+  vatTreatment: "standard",
+  vatRate: 18,
+  priceIncludesVat: false,
+  inputVatRecoverable: false,
+  netTotal: 0,
+  taxAmount: 0,
 });
 
 const formatWeight = (quantity: number, unit: string) => {
   const value = Number(quantity || 0);
   if (unit.trim().toLowerCase() !== "kg") return `${value} ${unit || ""}`.trim();
   return `${value.toLocaleString("en-RW", { maximumFractionDigits: 2 })} kg · ${(value / 1000).toLocaleString("en-RW", { maximumFractionDigits: 3 })} t`;
+};
+
+const calculateLineAmounts = (quantity: number, unitPrice: number, treatment = "standard", rateValue = 18, includesVat = false) => {
+  const quoted = Math.max(0, Number(quantity || 0) * Number(unitPrice || 0));
+  const rate = treatment === "standard" ? Math.max(0, Number(rateValue || 0)) : 0;
+  const taxAmount = rate > 0
+    ? Number((includesVat ? quoted * rate / (100 + rate) : quoted * rate / 100).toFixed(2))
+    : 0;
+  const netTotal = includesVat ? Number((quoted - taxAmount).toFixed(2)) : Number(quoted.toFixed(2));
+  const total = includesVat ? Number(quoted.toFixed(2)) : Number((netTotal + taxAmount).toFixed(2));
+  return { netTotal, taxAmount, total };
 };
 
 // =====================================================
@@ -147,7 +170,6 @@ function PurchaseOrderModal({
     PurchaseOrderItemForm[]
   >([createEmptyItem()]);
 
-  const [tax, setTax] = useState(0);
 
   const [loadingSuppliers, setLoadingSuppliers] =
     useState(false);
@@ -257,8 +279,7 @@ function PurchaseOrderModal({
       setOrderDate(initialData.orderDate);
       setExpectedDeliveryDate(initialData.expectedDeliveryDate || "");
       setNotes(initialData.notes || "");
-      setTax(0);
-      setItems(initialData.items.map((item) => ({ ...item })));
+      setItems(initialData.items.map((item) => ({ vatTreatment: "standard", vatRate: 18, priceIncludesVat: false, inputVatRecoverable: false, ...item })));
     } else {
       resetForm();
     }
@@ -284,20 +305,16 @@ function PurchaseOrderModal({
   // SUBTOTAL
   // ===================================================
 
-  const subtotal = useMemo(() => {
-    return items.reduce(
-      (sum, item) =>
-        sum + Number(item.total || 0),
-      0
-    );
-  }, [items]);
+  const subtotal = useMemo(() => items.reduce((sum, item) => sum + Number(item.netTotal ?? item.total ?? 0), 0), [items]);
+
+  const tax = useMemo(() => items.reduce((sum, item) => sum + Number(item.taxAmount || 0), 0), [items]);
 
   // ===================================================
   // GRAND TOTAL
   // ===================================================
 
   const grandTotal = useMemo(() => {
-    return subtotal + Number(tax || 0);
+    return subtotal + tax;
   }, [subtotal, tax]);
 
   // ===================================================
@@ -380,14 +397,24 @@ function PurchaseOrderModal({
           ? rawUnitPrice
           : offerUnit.toLowerCase() === stockUnit.toLowerCase() && factor > 0
             ? rawUnitPrice * factor
+            : offerUnit.toLowerCase() === "pack" && Number(approvedOffer?.packSize) > 0
+              ? rawUnitPrice / Number(approvedOffer?.packSize) * factor
             : 0;
+        const vatTreatment = approvedOffer?.vatTreatment || "standard";
+        const vatRate = Number(approvedOffer?.vatRate ?? 18);
+        const priceIncludesVat = Boolean(approvedOffer?.priceIncludesVat);
+        const amounts = calculateLineAmounts(quantity, unitPrice, vatTreatment, vatRate, priceIncludesVat);
 
         return {
           ...item,
           rawMaterial: selectedMaterial._id,
           unit: purchaseUnit,
           unitPrice,
-          total: quantity * unitPrice,
+          vatTreatment,
+          vatRate,
+          priceIncludesVat,
+          inputVatRecoverable: Boolean(approvedOffer?.inputVatRecoverable),
+          ...amounts,
         };
       })
     );
@@ -412,12 +439,11 @@ function PurchaseOrderModal({
           return item;
         }
 
+        const amounts = calculateLineAmounts(quantity, item.unitPrice, item.vatTreatment, item.vatRate, item.priceIncludesVat);
         return {
           ...item,
           quantity,
-          total:
-            quantity *
-            Number(item.unitPrice || 0),
+          ...amounts,
         };
       })
     );
@@ -442,12 +468,11 @@ function PurchaseOrderModal({
           return item;
         }
 
+        const amounts = calculateLineAmounts(item.quantity, unitPrice, item.vatTreatment, item.vatRate, item.priceIncludesVat);
         return {
           ...item,
           unitPrice,
-          total:
-            Number(item.quantity || 0) *
-            unitPrice,
+          ...amounts,
         };
       })
     );
@@ -485,7 +510,6 @@ function PurchaseOrderModal({
 
     setNotes("");
 
-    setTax(0);
 
     setItems([createEmptyItem()]);
   };
@@ -573,6 +597,12 @@ function PurchaseOrderModal({
         unit: item.unit,
         unitPrice: Number(item.unitPrice),
         total: Number(item.total),
+        vatTreatment: item.vatTreatment,
+        vatRate: item.vatRate,
+        priceIncludesVat: item.priceIncludesVat,
+        inputVatRecoverable: item.inputVatRecoverable,
+        netTotal: item.netTotal,
+        taxAmount: item.taxAmount,
       })),
 
       subtotal: Number(subtotal),
@@ -1612,7 +1642,7 @@ function PurchaseOrderModal({
                     </span>
 
                     <span className="text-right text-xs font-medium text-gray-500">
-                      Reference prices only · tax excluded
+                      VAT is calculated from each supplier offer; actual delivery invoice is confirmed at receipt.
                     </span>
                   </div>
 

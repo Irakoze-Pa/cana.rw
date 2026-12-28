@@ -6,6 +6,7 @@ import {
 } from "../../middleware/auth.middleware";
 import AccountingJournal, {
   AccountingConfiguration,
+  AccountingPeriodReview,
   FixedAsset,
   OwnerLoan,
   TaxLiability,
@@ -24,6 +25,9 @@ import {
   validateJournalLines,
 } from "./accounting.service";
 import User from "../../models/users";
+import Inventory from "../inventory/inventory.model";
+import FinishedGoodsStoreBalance from "../finishedGoods/storeBalance.model";
+import ProductionBatch from "../production/productionBatch/productionBatch.model";
 
 const router = Router();
 router.use(protect, authorizeRoles("admin", "staff"));
@@ -81,6 +85,136 @@ router.get("/workspace", async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+const reviewChecklistKeys = [
+  "treasuryReconciled", "customerBalancesReviewed", "supplierBalancesReviewed", "rawMaterialsCounted",
+  "finishedGoodsCounted", "taxReviewed", "assetsAndLoansReviewed", "cutoffReviewed",
+] as const;
+const yearBounds = (rawYear: string) => {
+  const year = Number(rawYear);
+  if (!Number.isInteger(year) || year < 2000 || year > 2200) throw new Error("Enter a valid review year.");
+  return { year, start: new Date(`${year}-01-01T00:00:00.000Z`), end: new Date(`${year}-12-31T23:59:59.999Z`) };
+};
+const emptyReviewChecklist = () => Object.fromEntries(reviewChecklistKeys.map((key) => [key, false]));
+
+router.get("/period-review/:year", async (req, res, next) => {
+  try {
+    const { year } = yearBounds(String(req.params.year));
+    const review = await AccountingPeriodReview.findOne({ year }).populate("reviewedBy reopenedBy updatedBy history.by", "fullName").lean();
+    res.json({ data: review || { year, status: "in_progress", checklist: emptyReviewChecklist(), notes: "", snapshot: null } });
+  } catch (error) { next(error); }
+});
+
+router.put("/period-review/:year", async (req: AuthRequest, res, next) => {
+  try {
+    const { year } = yearBounds(String(req.params.year));
+    const existing = await AccountingPeriodReview.findOne({ year });
+    if (existing?.status === "reviewed") return res.status(409).json({ message: "This year-end review is complete. Reopen it with an admin reason before changing its checklist." });
+    const incoming = req.body?.checklist || {};
+    const checklist: Record<string, boolean> = {};
+    for (const key of reviewChecklistKeys) {
+      if (incoming[key] !== undefined && typeof incoming[key] !== "boolean") throw new Error("Review checklist values must be true or false.");
+      checklist[key] = Boolean(incoming[key]);
+    }
+    const review = await AccountingPeriodReview.findOneAndUpdate(
+      { year },
+      { $set: { checklist, notes: String(req.body?.notes || "").trim(), status: "in_progress", updatedBy: req.user?.id }, $setOnInsert: { year } },
+      { upsert: true, returnDocument: "after", runValidators: true, setDefaultsOnInsert: true },
+    ).populate("updatedBy", "fullName");
+    res.json({ data: review, message: "Year-end checklist saved." });
+  } catch (error) { next(error); }
+});
+
+router.post("/period-review/:year/complete", async (req: AuthRequest, res, next) => {
+  try {
+    const { year, start, end } = yearBounds(String(req.params.year));
+    const review = await AccountingPeriodReview.findOne({ year });
+    if (!review) return res.status(409).json({ message: "Save the year-end checklist before completing the review." });
+    if (review.status === "reviewed") return res.json({ data: review, message: "This year-end review is already complete." });
+    const unchecked = reviewChecklistKeys.filter((key) => !Boolean((review.checklist as any)?.[key]));
+    if (unchecked.length) return res.status(409).json({ message: `Complete all review items first (${unchecked.length} remaining).` });
+    const [allLedger, draftJournalCount, rawMaterials, storeBalances] = await Promise.all([
+      buildLedger(),
+      AccountingJournal.countDocuments({ status: "draft", date: { $gte: start, $lte: end } }),
+      Inventory.find().select("unit quantity averageCostPerUnit").lean(),
+      FinishedGoodsStoreBalance.find().select("product store quantity").populate("product", "baseUnit").lean(),
+    ]);
+    const period = filterLedger(allLedger, `${year}-01-01`, `${year}-12-31`);
+    const asAt = filterLedger(allLedger, undefined, `${year}-12-31`);
+    const summary = accountingSummary(period, asAt);
+    const trial = trialBalance(asAt);
+    const trialDebit = Number(trial.reduce((sum, row) => sum + row.debitBalance, 0).toFixed(2));
+    const trialCredit = Number(trial.reduce((sum, row) => sum + row.creditBalance, 0).toFixed(2));
+    if (draftJournalCount) return res.status(409).json({ message: `Post or void the ${draftJournalCount} draft journal${draftJournalCount === 1 ? "" : "s"} dated in ${year} before completing the review.` });
+    if (Math.abs(trialDebit - trialCredit) > 0.01 || Math.abs(summary.assets - summary.liabilities - summary.equity) > 0.01) {
+      return res.status(409).json({ message: "The trial balance or statement of financial position does not balance. Resolve the difference before completing the review." });
+    }
+    const productIds = storeBalances.map((balance: any) => balance.product?._id).filter(Boolean);
+    const costedBatches = productIds.length ? await ProductionBatch.find({ product: { $in: productIds }, status: "Completed", costPerKg: { $gt: 0 } }).select("product costPerKg costPerPack").sort({ updatedAt: -1 }).lean() : [];
+    const latestCostByProduct = new Map<string, any>();
+    costedBatches.forEach((batch: any) => { const id = String(batch.product); if (!latestCostByProduct.has(id)) latestCostByProduct.set(id, batch); });
+    let finishedGoodsMissingCostCount = 0;
+    const finishedGoodsValueByStore: Record<string, number> = { production: 0, sales: 0 };
+    storeBalances.forEach((balance: any) => {
+      const cost = latestCostByProduct.get(String(balance.product?._id || balance.product));
+      const costPerUnit = balance.product?.baseUnit === "pcs" ? Number(cost?.costPerPack || 0) : Number(cost?.costPerKg || 0);
+      if (Number(balance.quantity || 0) > 0 && costPerUnit <= 0) finishedGoodsMissingCostCount += 1;
+      finishedGoodsValueByStore[String(balance.store)] = Number(((finishedGoodsValueByStore[String(balance.store)] || 0) + Number(balance.quantity || 0) * costPerUnit).toFixed(2));
+    });
+    const reviewedAt = new Date();
+    const snapshot = {
+      revenue: summary.revenue,
+      expenses: summary.expenses,
+      netProfit: summary.netProfit,
+      assets: summary.assets,
+      liabilities: summary.liabilities,
+      equity: summary.equity,
+      trialDebit,
+      trialCredit,
+      rawMaterialQuantityByUnit: rawMaterials.reduce((totals: Record<string, number>, item: any) => {
+        const unit = String(item.unit || "unit");
+        totals[unit] = Number(((totals[unit] || 0) + Number(item.quantity || 0)).toFixed(3));
+        return totals;
+      }, {}),
+      rawMaterialInventoryValue: Number(rawMaterials.reduce((sum, item: any) => sum + Number(item.quantity || 0) * Number(item.averageCostPerUnit || 0), 0).toFixed(2)),
+      productionStoreQuantity: Number(storeBalances.filter((item: any) => item.store === "production").reduce((sum, item: any) => sum + Number(item.quantity || 0), 0).toFixed(3)),
+      productionStoreValue: finishedGoodsValueByStore.production || 0,
+      salesStoreQuantity: Number(storeBalances.filter((item: any) => item.store === "sales").reduce((sum, item: any) => sum + Number(item.quantity || 0), 0).toFixed(3)),
+      salesStoreValue: finishedGoodsValueByStore.sales || 0,
+      finishedGoodsInventoryValue: Number(((finishedGoodsValueByStore.production || 0) + (finishedGoodsValueByStore.sales || 0)).toFixed(2)),
+      finishedGoodsMissingCostCount,
+      ledgerEntryCount: period.length,
+      draftJournalCount,
+      capturedAt: reviewedAt,
+    };
+    review.status = "reviewed";
+    review.reviewedAt = reviewedAt;
+    review.reviewedBy = req.user?.id as any;
+    review.snapshot = snapshot as any;
+    (review as any).history.push({ event: "review_completed", at: reviewedAt, by: req.user?.id, snapshot });
+    await review.save();
+    res.json({ data: await AccountingPeriodReview.findById(review._id).populate("reviewedBy history.by", "fullName").lean(), message: "Year-end review completed and snapshot saved." });
+  } catch (error) { next(error); }
+});
+
+router.post("/period-review/:year/reopen", authorizeRoles("admin"), async (req: AuthRequest, res, next) => {
+  try {
+    const { year } = yearBounds(String(req.params.year));
+    const reason = String(req.body?.reason || "").trim();
+    if (!reason) throw new Error("Enter why this year-end review must be reopened.");
+    const review = await AccountingPeriodReview.findOne({ year });
+    if (!review || review.status !== "reviewed") return res.status(409).json({ message: "Only a completed year-end review can be reopened." });
+    (review as any).history.push({ event: "review_reopened", at: new Date(), by: req.user?.id, reason, snapshot: review.snapshot });
+    review.status = "in_progress";
+    review.reopenedAt = new Date();
+    review.reopenedBy = req.user?.id as any;
+    review.reopenReason = reason;
+    review.reviewedAt = undefined;
+    review.reviewedBy = undefined;
+    await review.save();
+    res.json({ data: await AccountingPeriodReview.findById(review._id).populate("reviewedBy reopenedBy history.by", "fullName").lean(), message: "Year-end review reopened. The prior completion is retained in its history." });
+  } catch (error) { next(error); }
 });
 
 router.post("/owner-loans/opening", authorizeRoles("admin"), async (req: AuthRequest, res, next) => {

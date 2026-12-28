@@ -33,6 +33,11 @@ const normaliseOffer = (offer: Record<string, unknown>) => ({
   supplierCode: String(offer.supplierCode || "").trim(),
   unitPrice: numericValue(offer.unitPrice, "Unit price"),
   priceUnit: String(offer.priceUnit || "").trim(),
+  packSize: numericValue(offer.packSize, "Pack size"),
+  vatTreatment: ["zero_rated", "exempt", "out_of_scope"].includes(String(offer.vatTreatment)) ? String(offer.vatTreatment) : "standard",
+  vatRate: numericValue(offer.vatRate ?? 18, "VAT rate"),
+  priceIncludesVat: Boolean(offer.priceIncludesVat),
+  inputVatRecoverable: Boolean(offer.inputVatRecoverable),
   leadTimeDays: numericValue(offer.leadTimeDays, "Lead time"),
   minimumOrderQuantity: numericValue(
     offer.minimumOrderQuantity,
@@ -64,7 +69,7 @@ const validateSupplierAndMaterials = async (
   const materials = await RawMaterial.find({
     _id: { $in: materialIds },
     status: "Active",
-  }).select("_id unit purchaseUnit").lean();
+  }).select("_id name unit purchaseUnit purchaseToStockFactor packSizes").lean();
   if (materials.length !== materialIds.length) {
     throw new Error("Each offer must reference an active raw material.");
   }
@@ -74,10 +79,20 @@ const validateSupplierAndMaterials = async (
     const stockUnit = String(material.unit || "").trim();
     const purchaseUnit = String(material.purchaseUnit || stockUnit).trim();
     const priceUnit = String(offer.priceUnit || purchaseUnit).trim();
-    if (![stockUnit.toLowerCase(), purchaseUnit.toLowerCase()].includes(priceUnit.toLowerCase())) {
+    if (priceUnit.toLowerCase() === "pack") {
+      const packSize = Number(offer.packSize || 0);
+      const configuredSizes = (material as any).packSizes || [];
+      if (!(packSize > 0) || !configuredSizes.some((size: number) => Math.abs(Number(size) - packSize) < 0.000001)) {
+        throw new Error(`Choose a pack size configured for ${material.name || "this raw material"}.`);
+      }
+    } else if (![stockUnit.toLowerCase(), purchaseUnit.toLowerCase()].includes(priceUnit.toLowerCase())) {
       throw new Error(`Supplier price unit must be ${purchaseUnit}${purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : ` or ${stockUnit}`} for ${material.name || "this raw material"}.`);
     }
+    if (offer.vatTreatment === "standard" && Number(offer.vatRate) > 100) {
+      throw new Error(`VAT rate cannot exceed 100% for ${material.name || "this raw material"}.`);
+    }
     offer.priceUnit = priceUnit;
+    if (offer.vatTreatment !== "standard") offer.vatRate = 0;
   });
 };
 
@@ -162,6 +177,7 @@ export async function update(req: Request, res: Response) {
       ...req.body,
       rawMaterial: current.rawMaterial.toString(),
     });
+    await validateSupplierAndMaterials(current.supplier.toString(), [details]);
     const record = await SupplierMaterial.findByIdAndUpdate(
       current._id,
       { $set: details },

@@ -14,6 +14,8 @@ export interface RawMaterialLotDoc extends mongoose.Document {
   unit: string;
   receivedPurchaseQuantity?: number;
   purchaseUnit?: string;
+  receivedPackQuantity?: number;
+  receivedPackSize?: number;
   conversionFactorToStockUnit?: number;
   purchaseUnitCost?: number;
   unitCost: number;
@@ -46,6 +48,8 @@ const schema = new Schema<RawMaterialLotDoc>(
     unit: { type: String, required: true, trim: true },
     receivedPurchaseQuantity: { type: Number, min: 0 },
     purchaseUnit: { type: String, trim: true, default: "" },
+    receivedPackQuantity: { type: Number, min: 0 },
+    receivedPackSize: { type: Number, min: 0 },
     conversionFactorToStockUnit: { type: Number, min: 0 },
     purchaseUnitCost: { type: Number, min: 0 },
     unitCost: { type: Number, required: true, min: 0 },

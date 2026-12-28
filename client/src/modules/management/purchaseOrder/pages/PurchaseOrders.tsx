@@ -41,6 +41,13 @@ interface PurchaseOrderItem {
   stockUnit?: string;
   conversionFactorToStockUnit?: number;
   unitPrice: number;
+  vatTreatment?: string;
+  vatRate?: number;
+  priceIncludesVat?: boolean;
+  inputVatRecoverable?: boolean;
+  packSize?: number;
+  netTotal?: number;
+  taxAmount?: number;
   total: number;
 }
 
@@ -1526,9 +1533,15 @@ function PurchaseOrdersPage() {
             unit: item.unit,
             unitPrice: Number(item.unitPrice || 0),
             total: Number(item.total || 0),
+            vatTreatment: item.vatTreatment || "standard",
+            vatRate: Number(item.vatRate ?? 18),
+            priceIncludesVat: Boolean(item.priceIncludesVat),
+            inputVatRecoverable: Boolean(item.inputVatRecoverable),
+            netTotal: Number(item.netTotal || 0),
+            taxAmount: Number(item.taxAmount || 0),
           })),
           subtotal: Number(editingOrder.subtotal || 0),
-          tax: 0,
+          tax: Number(editingOrder.tax || 0),
           total: Number(editingOrder.total || 0),
           notes: editingOrder.notes,
         } : null}

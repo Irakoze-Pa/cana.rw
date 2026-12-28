@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Boxes,
+  CheckCircle2,
   ChevronDown,
   Factory,
   LayoutDashboard,
@@ -338,6 +339,14 @@ const groups: Group[] = [
         label: "Cash, bank & Mobile Money",
         to: "/management/accounting?tab=treasury",
         icon: WalletCards,
+        category: "Accounting control",
+        departments: ["finance", "management"],
+        permissions: ["finance"],
+      },
+      {
+        label: "Year-end review",
+        to: "/management/accounting?tab=closing",
+        icon: CheckCircle2,
         category: "Accounting control",
         departments: ["finance", "management"],
         permissions: ["finance"],

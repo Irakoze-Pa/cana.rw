@@ -182,3 +182,49 @@ const taxLiabilitySchema = new Schema({
   createdBy: { type: Schema.Types.ObjectId, ref: "User" },
 }, { timestamps: true });
 export const TaxLiability = mongoose.models.TaxLiability || mongoose.model("TaxLiability", taxLiabilitySchema);
+
+const periodReviewSchema = new Schema({
+  year: { type: Number, required: true, min: 2000, max: 2200, unique: true, index: true },
+  status: { type: String, enum: ["in_progress", "reviewed"], default: "in_progress", index: true },
+  checklist: {
+    treasuryReconciled: { type: Boolean, default: false },
+    customerBalancesReviewed: { type: Boolean, default: false },
+    supplierBalancesReviewed: { type: Boolean, default: false },
+    rawMaterialsCounted: { type: Boolean, default: false },
+    finishedGoodsCounted: { type: Boolean, default: false },
+    taxReviewed: { type: Boolean, default: false },
+    assetsAndLoansReviewed: { type: Boolean, default: false },
+    cutoffReviewed: { type: Boolean, default: false },
+  },
+  notes: { type: String, trim: true, default: "" },
+  snapshot: {
+    revenue: { type: Number, default: 0 },
+    expenses: { type: Number, default: 0 },
+    netProfit: { type: Number, default: 0 },
+    assets: { type: Number, default: 0 },
+    liabilities: { type: Number, default: 0 },
+    equity: { type: Number, default: 0 },
+    trialDebit: { type: Number, default: 0 },
+    trialCredit: { type: Number, default: 0 },
+    rawMaterialQuantityByUnit: { type: Schema.Types.Mixed, default: {} },
+    rawMaterialInventoryValue: { type: Number, default: 0 },
+    productionStoreQuantity: { type: Number, default: 0 },
+    productionStoreValue: { type: Number, default: 0 },
+    salesStoreQuantity: { type: Number, default: 0 },
+    salesStoreValue: { type: Number, default: 0 },
+    finishedGoodsInventoryValue: { type: Number, default: 0 },
+    finishedGoodsMissingCostCount: { type: Number, default: 0 },
+    ledgerEntryCount: { type: Number, default: 0 },
+    draftJournalCount: { type: Number, default: 0 },
+    capturedAt: Date,
+  },
+  reviewedAt: Date,
+  reviewedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  reopenedAt: Date,
+  reopenedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  reopenReason: { type: String, trim: true, default: "" },
+  history: [{ event: { type: String, enum: ["review_completed", "review_reopened"], required: true }, at: { type: Date, required: true, default: Date.now }, by: { type: Schema.Types.ObjectId, ref: "User" }, reason: { type: String, trim: true, default: "" }, snapshot: { type: Schema.Types.Mixed } }],
+  updatedBy: { type: Schema.Types.ObjectId, ref: "User" },
+}, { timestamps: true });
+
+export const AccountingPeriodReview = mongoose.models.AccountingPeriodReview || mongoose.model("AccountingPeriodReview", periodReviewSchema);
