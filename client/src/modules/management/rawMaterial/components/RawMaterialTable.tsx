@@ -1,10 +1,6 @@
-import {
-  Edit,
-  Package,
-  Trash2,
-} from "lucide-react";
+import type { ReactNode } from "react";
 import { Fragment } from "react";
-
+import { Package, Pencil, Trash2 } from "lucide-react";
 import type { RawMaterial } from "../types/rawMaterial.types";
 
 interface RawMaterialTableProps {
@@ -12,336 +8,310 @@ interface RawMaterialTableProps {
   loading?: boolean;
   onEdit: (material: RawMaterial) => void;
   onDelete: (id: string) => void;
+  hasSearch?: boolean;
 }
 
-const formatNumber = (value: number) => {
-  return new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: 2,
-  }).format(value);
-};
+const formatNumber = (value: number) =>
+  new Intl.NumberFormat("en-RW", { maximumFractionDigits: 2 }).format(value || 0);
+const money = (value: number) => `${new Intl.NumberFormat("en-RW", { maximumFractionDigits: 0 }).format(value || 0)} RWF`;
+const groupOf = (material: RawMaterial) =>
+  /^Packaging\b/i.test(material.category || "") ? "Packaging" : "Raw materials";
+const availableOf = (material: RawMaterial) =>
+  Number(material.availableQuantity ?? material.quantity ?? 0);
 
-const stockGroup = (category?: string) =>
-  /^Packaging\b/i.test(category || "") ? "Packaging" : "Raw materials";
+function packLines(material: RawMaterial) {
+  const quantity = availableOf(material);
+  const sizes = [...new Set((material.packSizes || []).map(Number).filter((size) => size > 0))];
+  if (!sizes.length) return [];
+  return sizes.map((size) => {
+    const fullPacks = Math.floor(quantity / size);
+    const loose = Number((quantity - fullPacks * size).toFixed(3));
+    return `${formatNumber(fullPacks)} × ${formatNumber(size)} ${material.unit}${loose > 0.001 ? ` + ${formatNumber(loose)} ${material.unit} loose` : ""}`;
+  });
+}
 
-const stockSummary = (quantity: number, unit: string, packSizes?: number[]) => {
-  if (!packSizes?.length) return "—";
-  return `${formatNumber(quantity / packSizes[0])} packs @ ${formatNumber(packSizes[0])} ${unit}`;
-};
+function stockState(material: RawMaterial) {
+  const quantity = availableOf(material);
+  const minimum = Number(material.minimumStock || 0);
+  if (quantity <= 0) return { label: "Out of stock", tone: "red" as const };
+  if (minimum > 0 && quantity <= minimum) return { label: "Below minimum", tone: "amber" as const };
+  return { label: "In stock", tone: "green" as const };
+}
+
+function priceSource(material: RawMaterial) {
+  if (material.currentPriceSource === "supplier_offer") {
+    return material.currentSupplier?.name ? `Offer · ${material.currentSupplier.name}` : "Current supplier offer";
+  }
+  if (material.currentPriceSource === "inventory_average") return "Inventory average fallback";
+  if (material.currentPriceSource === "material_setup") return "Setup fallback";
+  return "No current supplier price";
+}
 
 function RawMaterialTable({
   materials,
   loading = false,
   onEdit,
   onDelete,
+  hasSearch = false,
 }: RawMaterialTableProps) {
-  // =====================================================
-  // LOADING
-  // =====================================================
-
   if (loading) {
     return (
-      <div className="flex min-h-[300px] items-center justify-center rounded-2xl border border-gray-100 bg-white">
-        <div className="flex items-center gap-2 text-sm text-gray-500">
-          <div className="h-4 w-4 animate-spin rounded-full border-2 border-gray-200 border-t-red-600" />
-          Loading raw materials...
+      <div className="flex min-h-56 items-center justify-center bg-white">
+        <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+          <span className="h-4 w-4 animate-spin rounded-full border-2 border-slate-200 border-t-red-700" />
+          Loading materials…
         </div>
       </div>
     );
   }
 
-  // =====================================================
-  // EMPTY STATE
-  // =====================================================
-
   if (materials.length === 0) {
     return (
-      <div className="flex min-h-[350px] flex-col items-center justify-center rounded-2xl border border-gray-100 bg-white px-6 text-center">
-        <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gray-100">
-          <Package
-            size={26}
-            className="text-gray-400"
-          />
-        </div>
-
-        <h3 className="mt-4 text-sm font-semibold text-gray-900">
-          No raw materials found
-        </h3>
-
-        <p className="mt-1 max-w-sm text-sm text-gray-500">
-          Add your first raw material to start
-          managing production inventory.
+      <div className="flex min-h-56 flex-col items-center justify-center px-5 text-center">
+        <span className="grid h-11 w-11 place-items-center rounded-xl bg-slate-100 text-slate-500">
+          <Package size={20} />
+        </span>
+        <p className="mt-3 text-sm font-extrabold text-slate-900">
+          {hasSearch ? "No matching materials" : "No active raw materials"}
+        </p>
+        <p className="mt-1 text-xs text-slate-500">
+          {hasSearch ? "Try another name, code or group." : "Add a material to start building the catalogue."}
         </p>
       </div>
     );
   }
 
-  // =====================================================
-  // TABLE
-  // =====================================================
+  const groups = [
+    { key: "Raw materials", items: materials.filter((material) => groupOf(material) === "Raw materials") },
+    { key: "Packaging", items: materials.filter((material) => groupOf(material) === "Packaging") },
+  ].filter((entry) => entry.items.length > 0);
 
   return (
-    <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[1050px] text-left">
-          {/* ================================================= */}
-          {/* HEADER */}
-          {/* ================================================= */}
+    <>
+      <div className="divide-y divide-slate-100 xl:hidden">
+        {groups.map((group) => (
+          <section key={group.key}>
+            <div className="bg-slate-50 px-3 py-2 text-[10px] font-extrabold uppercase tracking-[.12em] text-slate-600">
+              {group.key} <span className="ml-1 text-slate-400">{group.items.length}</span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {group.items.map((material) => (
+                <MaterialCard key={material._id} material={material} onEdit={onEdit} onDelete={onDelete} />
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
 
-          <thead className="border-b border-gray-100 bg-gray-50/80">
+      <div className="hidden xl:block">
+        <table className="w-full table-fixed text-left">
+          <colgroup>
+            <col className="w-[22%]" />
+            <col className="w-[15%]" />
+            <col className="w-[24%]" />
+            <col className="w-[24%]" />
+            <col className="w-[9%]" />
+            <col className="w-[6%]" />
+          </colgroup>
+          <thead className="border-b border-slate-200 bg-slate-50">
             <tr>
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Material
-              </th>
-
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Category
-              </th>
-
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Unit
-              </th>
-
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Available stock
-              </th>
-
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Current purchase price
-              </th>
-
-              <th className="px-5 py-4 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Status
-              </th>
-
-              <th className="px-5 py-4 text-right text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Actions
-              </th>
+              {[
+                ["Material", "px-4"],
+                ["Category", "px-3"],
+                ["Available stock", "px-3"],
+                ["Current price", "px-3"],
+                ["Status", "px-3"],
+                ["", "px-2"],
+              ].map(([label, padding]) => (
+                <th key={label || "actions"} className={`${padding} py-2.5 text-[9px] font-extrabold uppercase tracking-[.1em] text-slate-500`}>
+                  {label || <span className="sr-only">Actions</span>}
+                </th>
+              ))}
             </tr>
           </thead>
-
-          {/* ================================================= */}
-          {/* BODY */}
-          {/* ================================================= */}
-
-          <tbody className="divide-y divide-gray-100">
-            {[...materials].sort((left, right) => `${stockGroup(left.category)} ${left.category} ${left.name}`.localeCompare(`${stockGroup(right.category)} ${right.category} ${right.name}`)).map((material, index, sortedMaterials) => {
-              const quantity =
-                material.quantity ?? 0;
-
-              const availableQuantity =
-                material.availableQuantity ??
-                quantity;
-
-              const minimumStock =
-                material.minimumStock ?? 0;
-
-              const isOutOfStock = availableQuantity <= 0;
-
-              const isLowStock =
-                !isOutOfStock &&
-                availableQuantity <= minimumStock;
-
-              const startsCategory = index === 0 || stockGroup(sortedMaterials[index - 1].category) !== stockGroup(material.category);
-              return (
-                <Fragment key={material._id}>
-                  {startsCategory && <tr className="bg-slate-50"><td colSpan={7} className="px-5 py-2.5 text-xs font-extrabold uppercase tracking-[.12em] text-slate-600">{stockGroup(material.category)}</td></tr>}
-                <tr
-                  className="
-                    transition
-                    hover:bg-gray-50/70
-                  "
-                >
-                  {/* ================================================= */}
-                  {/* MATERIAL */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <div className="min-w-[190px]">
-                      <p className="text-sm font-semibold text-gray-900">
-                        {material.name}
-                      </p>
-
-                      <p className="mt-0.5 text-xs font-medium text-gray-400">
-                        {material.code}
-                      </p>
-                      {material.appliesToProduct && (
-                        <p className="mt-1 inline-flex rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">
-                          Sticker · {typeof material.appliesToProduct === "string" ? "Product linked" : material.appliesToProduct.name}
-                        </p>
-                      )}
-                    </div>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* CATEGORY */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <span className="text-sm text-gray-600">
-                      {material.category}
-                    </span>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* UNIT */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <span className="inline-flex rounded-lg bg-gray-100 px-2.5 py-1 text-xs font-semibold text-gray-700">
-                      {material.unit}
-                    </span>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* AVAILABLE */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <div>
-                      <p
-                        className={`text-sm font-bold ${
-                          availableQuantity <= 0
-                            ? "text-red-600"
-                            : "text-gray-900"
-                        }`}
-                      >
-                        {formatNumber(
-                          availableQuantity
-                        )}
-                      </p>
-
-                      <p className="mt-0.5 text-xs text-gray-400">
-                        {material.packSizes?.length
-                          ? `${stockSummary(availableQuantity, material.unit, material.packSizes)} · Min: ${formatNumber(minimumStock)} ${material.unit}`
-                          : `Min: ${formatNumber(minimumStock)} ${material.unit}`}
-                      </p>
-                    </div>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* CURRENT PURCHASE PRICE */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <div className="min-w-[165px]">
-                      <p className="text-sm font-bold text-gray-900">
-                        {Number(material.currentPurchasePrice ?? material.costPerUnit ?? 0) > 0
-                          ? `${formatNumber(material.currentPurchasePrice ?? material.costPerUnit)} RWF / ${material.unit}`
-                          : "Not priced"}
-                      </p>
-                      <p className="mt-0.5 text-xs text-gray-400">
-                        {material.currentSupplier?.name ||
-                          (material.currentPriceSource === "inventory_average"
-                            ? "Inventory average fallback"
-                            : material.currentPriceSource === "material_setup"
-                              ? "Material setup fallback"
-                              : "No active supplier offer")}
-                      </p>
-                    </div>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* STATUS */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <div className="flex flex-col items-start gap-1.5">
-                      <span
-                        className={`
-                          inline-flex
-                          rounded-full
-                          px-2.5
-                          py-1
-                          text-xs
-                          font-semibold
-                          ${
-                            material.status ===
-                            "Active"
-                              ? "bg-green-50 text-green-700"
-                              : "bg-gray-100 text-gray-500"
-                          }
-                        `}
-                      >
-                        {material.status}
-                      </span>
-
-                      {isOutOfStock ? (
-                        <span className="text-[11px] font-semibold text-red-600">
-                          Out of stock
-                        </span>
-                      ) : isLowStock ? (
-                        <span className="text-[11px] font-semibold text-amber-600">
-                          Low stock
-                        </span>
-                      ) : null}
-                    </div>
-                  </td>
-
-                  {/* ================================================= */}
-                  {/* ACTIONS */}
-                  {/* ================================================= */}
-
-                  <td className="px-5 py-4">
-                    <div className="flex justify-end gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onEdit(material)
-                        }
-                        className="
-                          inline-flex
-                          items-center
-                          gap-1.5
-                          rounded-lg
-                          border
-                          border-gray-200
-                          bg-white
-                          px-2.5
-                          py-2
-                          text-gray-500
-                          transition
-                          hover:bg-gray-100
-                          hover:text-gray-900
-                        "
-                        title="Update material details"
-                        aria-label={`Update ${material.name}`}
-                      >
-                        <Edit size={17} />
-                        <span className="text-xs font-semibold">
-                          Update
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onDelete(
-                            material._id
-                          )
-                        }
-                        className="
-                          rounded-lg
-                          p-2
-                          text-gray-500
-                          transition
-                          hover:bg-red-50
-                          hover:text-red-600
-                        "
-                        title="Delete material"
-                        aria-label="Delete material"
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
+          <tbody className="divide-y divide-slate-100">
+            {groups.map((group) => (
+              <Fragment key={group.key}>
+                <tr className="bg-slate-50/80">
+                  <td colSpan={6} className="px-4 py-2 text-[10px] font-extrabold uppercase tracking-[.12em] text-slate-600">
+                    {group.key} <span className="ml-1 text-slate-400">{group.items.length}</span>
                   </td>
                 </tr>
-                </Fragment>
-              );
-            })}
+                {group.items.map((material) => {
+                  const state = stockState(material);
+                  return (
+                    <tr key={material._id} className="align-top transition hover:bg-slate-50/70">
+                      <td className="px-4 py-3">
+                        <MaterialName material={material} />
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className="block truncate text-[11px] font-medium text-slate-600" title={material.category}>{material.category}</span>
+                        {material.appliesToProduct && <LinkedProduct material={material} />}
+                      </td>
+                      <td className="px-3 py-3">
+                        <StockDetails material={material} compact />
+                      </td>
+                      <td className="px-3 py-3">
+                        <PriceDetails material={material} compact />
+                      </td>
+                      <td className="px-3 py-3">
+                        <StatusBadge label={state.label} tone={state.tone} />
+                      </td>
+                      <td className="px-2 py-3">
+                        <Actions material={material} onEdit={onEdit} onDelete={onDelete} />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </Fragment>
+            ))}
           </tbody>
         </table>
       </div>
+    </>
+  );
+}
+
+function MaterialCard({
+  material,
+  onEdit,
+  onDelete,
+}: {
+  material: RawMaterial;
+  onEdit: (material: RawMaterial) => void;
+  onDelete: (id: string) => void;
+}) {
+  const state = stockState(material);
+  return (
+    <article className="px-3 py-3.5 sm:px-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <MaterialName material={material} />
+          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] text-slate-500">{material.category}</span>
+            {material.appliesToProduct && <LinkedProduct material={material} />}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <StatusBadge label={state.label} tone={state.tone} />
+          <Actions material={material} onEdit={onEdit} onDelete={onDelete} />
+        </div>
+      </div>
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+          <p className="text-[9px] font-extrabold uppercase tracking-wide text-slate-500">Available</p>
+          <StockDetails material={material} />
+        </div>
+        <div className="rounded-lg bg-slate-50 px-2.5 py-2">
+          <p className="text-[9px] font-extrabold uppercase tracking-wide text-slate-500">Current price</p>
+          <PriceDetails material={material} />
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function MaterialName({ material }: { material: RawMaterial }) {
+  return (
+    <div className="min-w-0">
+      <p className="truncate text-xs font-extrabold text-slate-950" title={material.name}>{material.name}</p>
+      <p className="mt-0.5 truncate text-[10px] font-medium text-slate-400">{material.code}</p>
     </div>
+  );
+}
+
+function LinkedProduct({ material }: { material: RawMaterial }) {
+  const name = typeof material.appliesToProduct === "string"
+    ? "Product linked"
+    : material.appliesToProduct?.name || "Product linked";
+  return <span className="inline-flex max-w-full truncate rounded bg-red-50 px-1.5 py-0.5 text-[9px] font-bold text-red-700" title={name}>Sticker · {name}</span>;
+}
+
+function StockDetails({ material, compact = false }: { material: RawMaterial; compact?: boolean }) {
+  const quantity = availableOf(material);
+  const minimum = Number(material.minimumStock || 0);
+  const packs = packLines(material);
+  return (
+    <div className={compact ? "min-w-0" : "mt-0.5"}>
+      <p className={`font-extrabold tabular-nums ${quantity <= 0 ? "text-red-700" : "text-slate-950"} ${compact ? "text-xs" : "text-sm"}`}>
+        {formatNumber(quantity)} <span className="text-[10px] font-bold text-slate-500">{material.unit}</span>
+      </p>
+      <p className="mt-0.5 text-[9px] leading-4 text-slate-500">
+        Minimum: {minimum > 0 ? `${formatNumber(minimum)} ${material.unit}` : "not set"}
+      </p>
+      {packs.length > 0 && (
+        <div className="mt-1 text-[9px] leading-4 text-slate-500">
+          <span className="font-semibold text-slate-600">Pack equivalent: </span>
+          {packs.map((line, index) => <span key={line}>{index > 0 ? " or " : ""}{line}</span>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PriceDetails({ material, compact = false }: { material: RawMaterial; compact?: boolean }) {
+  const price = Number(material.currentPurchasePrice ?? material.costPerUnit ?? 0);
+  return (
+    <div className="min-w-0">
+      <p className={`truncate font-extrabold tabular-nums ${compact ? "text-xs" : "text-sm"} ${price > 0 ? "text-slate-950" : "text-amber-800"}`}>
+        {price > 0 ? `${money(price)} / ${material.unit}` : "Price needed"}
+      </p>
+      <p className="mt-0.5 truncate text-[9px] text-slate-500" title={priceSource(material)}>{priceSource(material)}</p>
+    </div>
+  );
+}
+
+function StatusBadge({ label, tone }: { label: string; tone: "green" | "amber" | "red" }) {
+  const classes = tone === "red"
+    ? "bg-red-50 text-red-800"
+    : tone === "amber"
+      ? "bg-amber-50 text-amber-900"
+      : "bg-emerald-50 text-emerald-800";
+  return <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-1 text-[9px] font-extrabold ${classes}`}>{label}</span>;
+}
+
+function Actions({
+  material,
+  onEdit,
+  onDelete,
+}: {
+  material: RawMaterial;
+  onEdit: (material: RawMaterial) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="flex items-center gap-0.5">
+      <IconButton label={`Edit ${material.name}`} onClick={() => onEdit(material)}>
+        <Pencil size={14} />
+      </IconButton>
+      <IconButton label={`Delete ${material.name}`} onClick={() => onDelete(material._id)} danger>
+        <Trash2 size={14} />
+      </IconButton>
+    </div>
+  );
+}
+
+function IconButton({
+  label,
+  onClick,
+  children,
+  danger = false,
+}: {
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className={`grid h-8 w-8 place-items-center rounded-lg transition ${danger ? "text-slate-400 hover:bg-red-50 hover:text-red-700" : "text-slate-500 hover:bg-slate-100 hover:text-slate-950"}`}
+    >
+      {children}
+    </button>
   );
 }
 
