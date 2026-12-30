@@ -10,6 +10,7 @@ import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import RawMaterial from "../raw-materials/rawMaterial.model";
 import RawMaterialLot from "../raw-materials/rawMaterialLot.model";
 import { extractVatFromGross, RW_STANDARD_VAT_RATE } from "../../utils/vat";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 import SalesOrder, {
   salesOrderStatuses,
   SalesOrderStatus,
@@ -93,19 +94,7 @@ async function snapshotDeliveredItemCost(item: any, issuedStock: number) {
 }
 
 async function nextSalesOrderNumber() {
-  const year = new Date().getFullYear();
-  const prefix = `SO-${year}-`;
-  const latest = await SalesOrder.findOne({
-    orderNumber: new RegExp(`^${prefix}\\d+$`),
-  })
-    .sort({ orderNumber: -1 })
-    .select("orderNumber")
-    .lean();
-  const current = Number(
-    String(latest?.orderNumber || "").slice(prefix.length),
-  );
-  const sequence = Number.isFinite(current) ? current + 1 : 1;
-  return `${prefix}${String(sequence).padStart(5, "0")}`;
+  return allocateDocumentNumber("SO", SalesOrder, "orderNumber", { width: 5 });
 }
 
 type SalesInputItem = {
@@ -268,7 +257,12 @@ export async function createSalesOrder(input: {
         "fullName phone email isCompanyCustomer businessName address tin",
       );
     } catch (error: unknown) {
-      if ((error as { code?: number }).code !== 11000 || attempt === 2)
+      const duplicate = error as { code?: number; keyPattern?: Record<string, unknown> };
+      if (
+        duplicate.code !== 11000 ||
+        (duplicate.keyPattern && !duplicate.keyPattern.orderNumber) ||
+        attempt === 2
+      )
         throw error;
     }
   }

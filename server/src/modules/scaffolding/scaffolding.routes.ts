@@ -2,6 +2,7 @@ import { Router } from "express";
 import mongoose from "mongoose";
 import { authorizeArea, protect } from "../../middleware/auth.middleware";
 import { ScaffoldHire, ScaffoldItem, ScaffoldSale, ScaffoldStockMovement, ServiceCustomer, ServiceFinanceTransaction, ServiceWorker, ServiceWorkerTransaction, TransportTrip } from "./scaffolding.model";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect, authorizeArea("sales", "sites", "inventory"));
@@ -19,10 +20,7 @@ const standardScaffoldAccessories = [
   { code: "SCA-AMAPINE", name: "Amapine", category: "other" },
 ];
 const sequence = async (prefix: string, model: mongoose.Model<any>, field: string) => {
-  const year = new Date().getFullYear(); const start = `${prefix}-${year}-`;
-  const latest: any = await model.findOne({ [field]: new RegExp(`^${start}\\d+$`) }).sort({ [field]: -1 }).select(field).lean();
-  const previous = Number(String(latest?.[field] || "").slice(start.length));
-  return `${start}${String((Number.isFinite(previous) ? previous : 0) + 1).padStart(5, "0")}`;
+  return allocateDocumentNumber(prefix, model, field, { width: 5 });
 };
 
 router.get("/workspace", async (_req, res, next) => {

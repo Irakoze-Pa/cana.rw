@@ -6,6 +6,7 @@ import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import SupplierMaterial from "../raw-materials/supplierMaterial.model";
 import { supplierOfferQuotedPricePerPurchaseUnit } from "../raw-materials/supplierMaterialPricing";
 import { calculateVatOnNet, extractVatFromGross, normalizeVatTreatment, roundMoney, vatRateFor } from "../../utils/vat";
+import { allocateDocumentNumber, currentBusinessDateStamp } from "../../utils/documentSequence";
 
 const preparePurchaseOrderItems = async (data: any) => {
   if (!data?.supplier || !Array.isArray(data.items) || data.items.length === 0) {
@@ -93,9 +94,7 @@ export const createPurchaseOrder = async (
   const total = roundMoney(preparedItems.reduce((sum, item) => sum + item.total, 0));
   let poNumber = String(data.poNumber || "").trim().toUpperCase();
   if (!poNumber) {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const count = await PurchaseOrder.countDocuments({ poNumber: new RegExp(`^PO-${today}-`) });
-    poNumber = `PO-${today}-${String(count + 1).padStart(3, "0")}`;
+    poNumber = await allocateDocumentNumber(`PO-${currentBusinessDateStamp()}`, PurchaseOrder, "poNumber", { year: null, width: 3 });
   }
   const purchaseOrder = await PurchaseOrder.create({
     ...data,

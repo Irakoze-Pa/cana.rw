@@ -35,7 +35,9 @@ ReactDOM.createRoot(
 
 <Providers>
 
+<React.Suspense fallback={<div className="grid min-h-screen place-items-center bg-white text-sm font-semibold text-slate-600" role="status">Loading CANA workspace…</div>}>
 <RouterProvider router={router}/>
+</React.Suspense>
 
 </Providers>
 

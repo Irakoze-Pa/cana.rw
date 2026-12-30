@@ -28,6 +28,7 @@ import User from "../../models/users";
 import Inventory from "../inventory/inventory.model";
 import FinishedGoodsStoreBalance from "../finishedGoods/storeBalance.model";
 import { finishedGoodsUnitCost, latestFinishedGoodsCosts } from "../finishedGoods/finishedGoodsValuation";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect, authorizeRoles("admin", "staff"));
@@ -253,7 +254,7 @@ router.post("/owner-loans/opening", authorizeRoles("admin"), async (req: AuthReq
     if (!Number.isFinite(openingDate.getTime())) throw new Error("Enter a valid opening date.");
     if (!Number.isFinite(interestRate) || interestRate < 0) throw new Error("Interest rate cannot be negative.");
     if (!["owner", "director", "shareholder", "bank", "individual", "company", "institution", "other"].includes(lenderType)) throw new Error("Select a valid lender type.");
-    const data = await OwnerLoan.create({ loanNumber: `LN-${new Date().getFullYear()}-${String(Date.now()).slice(-7)}`, lenderName, lenderType, originalAmount, openingDate, interestRate, reference: String(req.body?.reference || "").trim(), notes: String(req.body?.notes || "").trim(), createdBy: req.user?.id });
+    const data = await OwnerLoan.create({ loanNumber: await allocateDocumentNumber("LN", OwnerLoan, "loanNumber", { width: 7 }), lenderName, lenderType, originalAmount, openingDate, interestRate, reference: String(req.body?.reference || "").trim(), notes: String(req.body?.notes || "").trim(), createdBy: req.user?.id });
     res.status(201).json({ data, message: "Opening owner loan recorded without changing treasury." });
   } catch (error) { next(error); }
 });
@@ -264,7 +265,7 @@ router.post("/owner-loans/:id/repayments", authorizeRoles("admin"), async (req: 
   const paidPrincipal = loan.repayments.reduce((sum: number, item: any) => sum + Number(item.principal || 0), 0); if (principal > loan.originalAmount - paidPrincipal + 0.001) throw new Error("Principal payment exceeds the outstanding loan balance.");
   const account = await TreasuryAccount.findById(req.body?.treasuryAccount); if (!account || account.status !== "active") throw new Error("Select an active payment account.");
   const workspace = await treasuryWorkspace(); const balance = Number((workspace.accounts as any[]).find((item) => String(item._id) === String(account._id))?.balance || 0); if (principal + interest > balance) throw new Error(`Insufficient funds. Available: ${balance.toLocaleString("en-RW")} RWF.`);
-  loan.repayments.push({ paymentNumber: `LR-${new Date().getFullYear()}-${String(Date.now()).slice(-7)}`, paymentDate: req.body?.paymentDate || new Date(), principal, interest, treasuryAccount: account._id, reference: String(req.body?.reference || "").trim(), createdBy: req.user?.id } as any);
+  loan.repayments.push({ paymentNumber: await allocateDocumentNumber("LR", OwnerLoan, "repayments.paymentNumber", { width: 7 }), paymentDate: req.body?.paymentDate || new Date(), principal, interest, treasuryAccount: account._id, reference: String(req.body?.reference || "").trim(), createdBy: req.user?.id } as any);
   if (paidPrincipal + principal >= loan.originalAmount - 0.001) loan.status = "settled"; await loan.save(); res.status(201).json({ data: loan });
 } catch (error) { next(error); } });
 
@@ -273,14 +274,14 @@ router.post("/taxes", authorizeRoles("admin"), async (req: AuthRequest, res, nex
   const taxType = String(req.body?.taxType || ""); if (!["vat", "paye", "corporate_income_tax", "withholding_tax", "rssb", "other"].includes(taxType)) throw new Error("Select a valid tax type.");
   if (!String(req.body?.period || "").trim()) throw new Error("Tax period is required.");
   const basis = String(req.body?.basis || "current"); if (!["opening", "current"].includes(basis)) throw new Error("Select opening or current tax.");
-  const data = await TaxLiability.create({ taxNumber: `TAX-${new Date().getFullYear()}-${String(Date.now()).slice(-7)}`, taxType, basis, authority: String(req.body?.authority || "Rwanda Revenue Authority").trim(), period: String(req.body.period).trim(), dueDate: req.body?.dueDate, assessedAmount, reference: String(req.body?.reference || "").trim(), notes: String(req.body?.notes || "").trim(), createdBy: req.user?.id }); res.status(201).json({ data });
+  const data = await TaxLiability.create({ taxNumber: await allocateDocumentNumber("TAX", TaxLiability, "taxNumber", { width: 7 }), taxType, basis, authority: String(req.body?.authority || "Rwanda Revenue Authority").trim(), period: String(req.body.period).trim(), dueDate: req.body?.dueDate, assessedAmount, reference: String(req.body?.reference || "").trim(), notes: String(req.body?.notes || "").trim(), createdBy: req.user?.id }); res.status(201).json({ data });
 } catch (error) { next(error); } });
 
 router.post("/taxes/:id/payments", authorizeRoles("admin"), async (req: AuthRequest, res, next) => { try {
   const tax = await TaxLiability.findById(req.params.id); if (!tax || tax.status === "void") return res.status(404).json({ message: "Tax obligation was not found." });
   const amount = Number(req.body?.amount); const paid = tax.payments.reduce((sum: number, item: any) => sum + Number(item.amount || 0), 0); if (!Number.isFinite(amount) || amount <= 0) throw new Error("Payment must be greater than zero."); if (amount > tax.assessedAmount - paid + 0.001) throw new Error("Payment exceeds the outstanding tax balance.");
   const account = await TreasuryAccount.findById(req.body?.treasuryAccount); if (!account || account.status !== "active") throw new Error("Select an active payment account."); const workspace = await treasuryWorkspace(); const balance = Number((workspace.accounts as any[]).find((item) => String(item._id) === String(account._id))?.balance || 0); if (amount > balance) throw new Error(`Insufficient funds. Available: ${balance.toLocaleString("en-RW")} RWF.`);
-  tax.payments.push({ paymentNumber: `TP-${new Date().getFullYear()}-${String(Date.now()).slice(-7)}`, paymentDate: req.body?.paymentDate || new Date(), amount, treasuryAccount: account._id, reference: String(req.body?.reference || "").trim(), createdBy: req.user?.id } as any); const total = paid + amount; tax.status = total >= tax.assessedAmount - 0.001 ? "paid" : "partial"; await tax.save(); res.status(201).json({ data: tax });
+  tax.payments.push({ paymentNumber: await allocateDocumentNumber("TP", TaxLiability, "payments.paymentNumber", { width: 7 }), paymentDate: req.body?.paymentDate || new Date(), amount, treasuryAccount: account._id, reference: String(req.body?.reference || "").trim(), createdBy: req.user?.id } as any); const total = paid + amount; tax.status = total >= tax.assessedAmount - 0.001 ? "paid" : "partial"; await tax.save(); res.status(201).json({ data: tax });
 } catch (error) { next(error); } });
 
 router.get("/fixed-assets", async (_req, res, next) => {
@@ -596,7 +597,7 @@ router.post("/treasury-transactions", async (req: AuthRequest, res, next) => {
           `Insufficient funds in ${source.name}. Available: ${sourceBalance.toLocaleString("en-RW")} RWF.`,
         );
     }
-    const transactionNumber = `TRX-${new Date().getFullYear()}-${String(Date.now()).slice(-8)}`;
+    const transactionNumber = await allocateDocumentNumber("TRX", TreasuryTransaction, "transactionNumber", { width: 8 });
     const transaction = await TreasuryTransaction.create({
       transactionNumber,
       date: req.body?.date || new Date(),

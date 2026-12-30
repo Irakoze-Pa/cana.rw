@@ -11,6 +11,7 @@ import RawMaterialLot from "../../raw-materials/rawMaterialLot.model";
 import RawMaterial from "../../raw-materials/rawMaterial.model";
 import { isProductionPackagingMaterial } from "../productionPackaging.service";
 import RawMaterialConsumption from "../materialConsumption/materialConsumption.model";
+import { allocateDocumentNumber } from "../../../utils/documentSequence";
 import {
   completeMaterialConsumption,
   createMaterialConsumption,
@@ -567,30 +568,7 @@ function validateStatusTransition(
 // =====================================================
 
 async function generateBatchNo() {
-  const year = new Date().getFullYear();
-
-  const latestBatch = await ProductionBatch.findOne({
-    batchNo: {
-      $regex: `^PB-${year}-`,
-    },
-  })
-    .sort({
-      batchNo: -1,
-    })
-    .select("batchNo")
-    .lean();
-
-  let nextNumber = 1;
-
-  if (latestBatch?.batchNo) {
-    const match = latestBatch.batchNo.match(/PB-\d{4}-(\d+)$/);
-
-    if (match) {
-      nextNumber = Number(match[1]) + 1;
-    }
-  }
-
-  return `PB-${year}-${String(nextNumber).padStart(4, "0")}`;
+  return allocateDocumentNumber("PB", ProductionBatch, "batchNo", { width: 4 });
 }
 
 // =====================================================

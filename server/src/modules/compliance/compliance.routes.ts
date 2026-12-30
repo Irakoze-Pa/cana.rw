@@ -2,21 +2,26 @@ import { Router } from "express";
 import { protect, authorizeRoles, AuthRequest } from "../../middleware/auth.middleware";
 import { UserRole } from "../../models/users";
 import { ComplianceEquipment, ComplianceRecord, ComplianceSettings } from "./compliance.model";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect);
 router.use(authorizeRoles(UserRole.ADMIN));
 
 const nextNumber = async (category: string) => {
-  const count = await ComplianceRecord.countDocuments({ category });
-  return `FC-${category.slice(0, 3).toUpperCase()}-${String(count + 1).padStart(4, "0")}`;
+  return allocateDocumentNumber(
+    `FC-${category.slice(0, 3).toUpperCase()}`,
+    ComplianceRecord,
+    "recordNo",
+    { year: null, width: 4 },
+  );
 };
 
 router.get("/dashboard", async (_req, res, next) => { try {
   const [equipment, openRecords, overdueRecords, overdueEquipment, recent] = await Promise.all([
     ComplianceEquipment.countDocuments({ status: "active" }),
-    ComplianceRecord.countDocuments({ status: { $in: ["open", "completed"] } }),
-    ComplianceRecord.countDocuments({ scheduledDate: { $lt: new Date().toISOString().slice(0, 10) }, status: { $in: ["open", "completed"] } }),
+    ComplianceRecord.countDocuments({ status: "open" }),
+    ComplianceRecord.countDocuments({ scheduledDate: { $lt: new Date().toISOString().slice(0, 10) }, status: "open" }),
     ComplianceEquipment.countDocuments({ status: "active", nextMaintenanceDate: { $ne: "", $lt: new Date().toISOString().slice(0, 10) } }),
     ComplianceRecord.find().populate("equipment", "name code").sort({ createdAt: -1 }).limit(8),
   ]);

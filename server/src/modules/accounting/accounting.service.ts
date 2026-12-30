@@ -20,6 +20,7 @@ import AccountingJournal, {
   TreasuryAccount,
   TreasuryTransaction,
 } from "./accounting.model";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 export type AccountType =
   "asset" | "liability" | "equity" | "revenue" | "expense";
@@ -1185,9 +1186,7 @@ export function accountingSummary(
 }
 
 export async function nextJournalNumber() {
-  const year = new Date().getFullYear();
-  const suffix = `${Date.now()}`.slice(-8);
-  return `JRN-${year}-${suffix}`;
+  return allocateDocumentNumber("JRN", AccountingJournal, "journalNumber", { width: 8 });
 }
 
 export function validateJournalLines(lines: unknown): LedgerLine[] {

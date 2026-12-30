@@ -62,6 +62,9 @@ export interface AddStockData {
   notes?: string;
 
   performedBy?: string;
+
+  /** Optional session for atomic receipt workflows. */
+  session?: mongoose.ClientSession;
 }
 
 export interface RemoveStockData {
@@ -224,14 +227,15 @@ const calculateTotalCost = (
 // but it must never become an independently editable price source.
 const syncRawMaterialStock = async (
   rawMaterialId: Types.ObjectId,
-  inventory: IInventory
+  inventory: IInventory,
+  session?: mongoose.ClientSession,
 ) => {
   await RawMaterial.findByIdAndUpdate(rawMaterialId, {
     quantity: inventory.quantity,
     reservedQuantity: inventory.reservedQuantity,
     availableQuantity: inventory.availableQuantity,
     costPerUnit: inventory.averageCostPerUnit,
-  });
+  }, session ? { session } : {});
 };
 
 // =========================================================
@@ -674,15 +678,14 @@ export const addStock =
       await Inventory.findOne({
         rawMaterial:
           rawMaterial._id,
-      });
+      }).session(data.session || null);
 
     // =====================================================
     // CREATE INVENTORY IF IT DOES NOT EXIST
     // =====================================================
 
     if (!inventory) {
-      inventory =
-        await Inventory.create({
+      const [createdInventory] = await Inventory.create([{
           rawMaterial:
             rawMaterial._id,
 
@@ -713,7 +716,8 @@ export const addStock =
               rawMaterial.minimumStock ?? 0,
               rawMaterial.status === "Active"
             ),
-        });
+        }], data.session ? { session: data.session } : {});
+      inventory = createdInventory;
     }
 
     const quantityBefore =
@@ -781,8 +785,8 @@ export const addStock =
     inventory.lastTransactionAt =
       new Date();
 
-    await inventory.save();
-    await syncRawMaterialStock(rawMaterial._id, inventory);
+    await inventory.save(data.session ? { session: data.session } : {});
+    await syncRawMaterialStock(rawMaterial._id, inventory, data.session);
 
     // =====================================================
     // TRANSACTION
@@ -792,7 +796,7 @@ export const addStock =
       data.type ??
       "Purchase";
 
-    await InventoryTransaction.create({
+    await InventoryTransaction.create([{
       inventory:
         inventory._id,
 
@@ -889,7 +893,7 @@ export const addStock =
 
       transactionDate:
         new Date(),
-    });
+    }], data.session ? { session: data.session } : {});
 
     return inventory;
   };

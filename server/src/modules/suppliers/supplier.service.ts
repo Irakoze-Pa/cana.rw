@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Supplier from "./supplier.model";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 import type {
   ISupplier,
@@ -16,12 +17,7 @@ export const createSupplier = async (
   let code = suppliedCode;
 
   if (!code) {
-    const count = await Supplier.countDocuments();
-    let sequence = count + 1;
-    do {
-      code = `SUP-${String(sequence).padStart(4, "0")}`;
-      sequence += 1;
-    } while (await Supplier.exists({ code }));
+    code = await allocateDocumentNumber("SUP", Supplier, "code", { year: null, width: 4 });
   }
 
   const existingSupplier = await Supplier.findOne({ code });

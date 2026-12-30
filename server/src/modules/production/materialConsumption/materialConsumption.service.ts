@@ -15,6 +15,7 @@ import InventoryTransaction from "../../inventory/inventoryTransaction.model";
 import RawMaterial from "../../raw-materials/rawMaterial.model";
 import Formula from "../../formula/formula.model";
 import { createNewFormulaVersion } from "../../formula/formula.service";
+import { allocateDocumentNumber } from "../../../utils/documentSequence";
 
 // =====================================================
 // TYPES
@@ -159,31 +160,7 @@ const getConsumptionItems = (items: unknown): IMaterialConsumptionItem[] => {
 // =====================================================
 
 const generateConsumptionNo = async (): Promise<string> => {
-  const year = new Date().getFullYear();
-
-  const prefix = `MC-${year}-`;
-
-  const latest = await RawMaterialConsumption.findOne({
-    consumptionNo: {
-      $regex: `^${prefix}`,
-    },
-  })
-    .sort({
-      consumptionNo: -1,
-    })
-    .lean();
-
-  let nextNumber = 1;
-
-  if (latest?.consumptionNo) {
-    const currentNumber = Number(latest.consumptionNo.replace(prefix, ""));
-
-    if (Number.isFinite(currentNumber)) {
-      nextNumber = currentNumber + 1;
-    }
-  }
-
-  return `${prefix}${String(nextNumber).padStart(4, "0")}`;
+  return allocateDocumentNumber("MC", RawMaterialConsumption, "consumptionNo", { width: 4 });
 };
 
 // =====================================================

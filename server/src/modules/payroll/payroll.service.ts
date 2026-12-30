@@ -25,38 +25,47 @@ export async function createPayrollRun(period: string, createdBy: string) {
 }
 
 export async function markPayrollPaid(id: string, treasuryAccountId?: string) {
-  const run = await PayrollRun.findById(id);
-  if (!run) throw new Error("Payroll run not found.");
-  if (run.status !== "approved") throw new Error("Only an approved payroll run can be marked as paid.");
-  if (!treasuryAccountId || !mongoose.Types.ObjectId.isValid(treasuryAccountId)) throw new Error("Select the cash, bank or Mobile Money account used for payroll.");
-  const paymentAccount: any = await TreasuryAccount.findById(treasuryAccountId).lean();
-  if (!paymentAccount || paymentAccount.status !== "active") throw new Error("Select an active payroll payment account.");
-  const payrollTotal = (run.lines as any[]).reduce((sum, line) => sum + Number(line.netPay || 0), 0);
-  const treasury = await treasuryWorkspace();
-  const available = Number((treasury.accounts as any[]).find((item) => String(item._id) === String(treasuryAccountId))?.balance || 0);
-  if (payrollTotal > available + 0.0001) throw new Error(`Insufficient funds in ${paymentAccount.name}. Available: ${available.toLocaleString("en-RW")} RWF.`);
+  const session = await mongoose.startSession();
+  let paidRun: Awaited<ReturnType<typeof PayrollRun.findById>> = null;
+  try {
+    await session.withTransaction(async () => {
+      const run = await PayrollRun.findById(id).session(session);
+      if (!run) throw new Error("Payroll run not found.");
+      if (run.status !== "approved") throw new Error("Only an approved payroll run can be marked as paid.");
+      if (!treasuryAccountId || !mongoose.Types.ObjectId.isValid(treasuryAccountId)) throw new Error("Select the cash, bank or Mobile Money account used for payroll.");
+      const paymentAccount: any = await TreasuryAccount.findById(treasuryAccountId).session(session).lean();
+      if (!paymentAccount || paymentAccount.status !== "active") throw new Error("Select an active payroll payment account.");
+      const payrollTotal = (run.lines as any[]).reduce((sum, line) => sum + Number(line.netPay || 0), 0);
+      const treasury = await treasuryWorkspace();
+      const available = Number((treasury.accounts as any[]).find((item) => String(item._id) === String(treasuryAccountId))?.balance || 0);
+      if (payrollTotal > available + 0.0001) throw new Error(`Insufficient funds in ${paymentAccount.name}. Available: ${available.toLocaleString("en-RW")} RWF.`);
 
-  for (const line of run.lines as any[]) {
-    for (const allocation of line.advanceAllocations || []) {
-      const advance = await StaffPayment.findById(allocation.advance);
-      if (!advance || advance.kind !== "advance" || advance.status !== "paid") throw new Error("An advance in this payroll is no longer available for recovery. Create a new payroll run after reviewing advances.");
-      const balance = Number(advance.remainingAmount || 0);
-      if (balance < Number(allocation.amount)) throw new Error("An advance balance changed after this payroll was prepared. Create a new payroll run after reviewing advances.");
-    }
+      for (const line of run.lines as any[]) {
+        for (const allocation of line.advanceAllocations || []) {
+          const advance = await StaffPayment.findById(allocation.advance).session(session);
+          if (!advance || advance.kind !== "advance" || advance.status !== "paid") throw new Error("An advance in this payroll is no longer available for recovery. Create a new payroll run after reviewing advances.");
+          const balance = Number(advance.remainingAmount || 0);
+          if (balance < Number(allocation.amount)) throw new Error("An advance balance changed after this payroll was prepared. Create a new payroll run after reviewing advances.");
+        }
+      }
+      for (const line of run.lines as any[]) {
+        for (const allocation of line.advanceAllocations || []) {
+          const advance = await StaffPayment.findById(allocation.advance).session(session);
+          if (!advance) throw new Error("An advance in this payroll was removed. Review the payroll before marking it paid.");
+          advance.remainingAmount = Math.max(0, Number(advance.remainingAmount || 0) - Number(allocation.amount));
+          advance.status = advance.remainingAmount === 0 ? "deducted" : "paid";
+          await advance.save({ session });
+        }
+        line.paymentStatus = "paid";
+      }
+      run.status = "paid";
+      run.treasuryAccount = treasuryAccountId as any;
+      run.paidAt = new Date();
+      await run.save({ session });
+      paidRun = run;
+    });
+    return paidRun;
+  } finally {
+    await session.endSession();
   }
-  for (const line of run.lines as any[]) {
-    for (const allocation of line.advanceAllocations || []) {
-      const advance = await StaffPayment.findById(allocation.advance);
-      if (!advance) continue;
-      advance.remainingAmount = Math.max(0, Number(advance.remainingAmount || 0) - Number(allocation.amount));
-      advance.status = advance.remainingAmount === 0 ? "deducted" : "paid";
-      await advance.save();
-    }
-    line.paymentStatus = "paid";
-  }
-  run.status = "paid";
-  run.treasuryAccount = treasuryAccountId as any;
-  run.paidAt = new Date();
-  await run.save();
-  return run;
 }

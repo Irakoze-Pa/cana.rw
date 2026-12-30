@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 
 import ProductionOrder from "./productionOrder.model";
+import { allocateDocumentNumber } from "../../../utils/documentSequence";
 
 import type {
   ProductionOrderPriority,
@@ -471,30 +472,7 @@ function validateFormulaForProduct(
 // =====================================================
 
 async function generateProductionOrderNo() {
-  const year = new Date().getFullYear();
-
-  const latestOrder = await ProductionOrder.findOne({
-    productionOrderNo: {
-      $regex: `^PO-${year}-`,
-    },
-  })
-    .sort({
-      productionOrderNo: -1,
-    })
-    .select("productionOrderNo")
-    .lean();
-
-  let nextNumber = 1;
-
-  if (latestOrder?.productionOrderNo) {
-    const match = latestOrder.productionOrderNo.match(/PO-\d{4}-(\d+)$/);
-
-    if (match) {
-      nextNumber = Number(match[1]) + 1;
-    }
-  }
-
-  return `PO-${year}-${String(nextNumber).padStart(4, "0")}`;
+  return allocateDocumentNumber("PO", ProductionOrder, "productionOrderNo", { width: 4 });
 }
 
 // =====================================================

@@ -63,7 +63,7 @@ export default function ProformaBuilderPage() {
     address: "",
   });
   const [documentDetails, setDocumentDetails] = useState({
-    number: `PF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`,
+    number: "",
     issueDate: new Date().toISOString().slice(0, 10),
     validUntil: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
     clientReference: "",
@@ -126,11 +126,9 @@ export default function ProformaBuilderPage() {
         : { kind: "manual", productId: "" },
     );
   };
-  const print = () => {
+  const print = async () => {
     if (!client.name.trim())
       return setError("Enter the client name before printing.");
-    if (!documentDetails.number.trim())
-      return setError("Enter a proforma number before printing.");
     if (documentDetails.validUntil < documentDetails.issueDate)
       return setError("The validity date cannot be before the issue date.");
     if (
@@ -141,6 +139,12 @@ export default function ProformaBuilderPage() {
       return setError("Add at least one product or service line.");
     const popup = window.open("", "_blank", "width=900,height=800");
     if (!popup) return;
+    const saved = await saveProforma();
+    if (!saved) {
+      popup.close();
+      return;
+    }
+    const printNumber = saved.proformaNumber;
     const entity = entities[company];
     const issued = new Date(documentDetails.issueDate).toLocaleDateString(
       "en-RW",
@@ -153,7 +157,7 @@ export default function ProformaBuilderPage() {
       { dateStyle: "long" },
     );
     popup.document.write(
-      `<!doctype html><html><head><title>${escapeHtml(documentDetails.number)} · Proforma</title><style>@page{size:A4;margin:12mm}body{font-family:Arial,sans-serif;color:#1f2937;margin:0;font-size:10px}.page{max-width:210mm;margin:0 auto;padding:8mm}.head{display:none}.brand{display:flex;gap:10px;align-items:center}.logo{width:48px;max-height:48px;object-fit:contain}.brand-name{font-size:16px;font-weight:700}.muted{font-size:9px;color:#6b7280;line-height:1.45}.title{text-align:right}.title h1{margin:0;font-size:18px}.badge{color:#b42318;font-size:9px;font-weight:bold;letter-spacing:.5px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}.card{border:1px solid #e5e7eb;padding:9px}.label{font-size:8px;color:#b42318;font-weight:bold;letter-spacing:.5px;text-transform:uppercase}.data{margin-top:6px;font-size:10px;line-height:1.6}table{width:100%;border-collapse:collapse;font-size:9px}th{background:#fff;color:#374151;padding:7px;text-align:left;font-size:8px;border-bottom:2px solid #c2413b;text-transform:uppercase}td{padding:7px;border-bottom:1px solid #e5e7eb}th:nth-last-child(-n+3),td:nth-last-child(-n+3){text-align:right}.total{margin:16px 0 0 auto;width:240px;border-top:2px solid #c2413b;padding-top:8px;display:flex;justify-content:space-between;font-size:14px;font-weight:700}.notes{margin-top:16px;background:#fafafa;border-left:2px solid #c2413b;padding:8px;font-size:9px;line-height:1.5}.foot{margin-top:16px;border-top:1px solid #e5e7eb;padding-top:7px;font-size:8px;color:#6b7280}@media print{.page{margin:0;padding:0}}</style></head><body><main class="page">${cananLetterheadMarkup(entity.name)}<h1 style="margin:25px 0 4px;text-align:center;color:#af0808;font:700 26px Georgia,serif;letter-spacing:.4px;text-transform:uppercase">Proforma</h1><p style="margin:0 0 12px;color:#b42318;font:700 9px Arial,sans-serif;letter-spacing:.5px;text-transform:uppercase">${escapeHtml(entity.descriptor)}</p><header class="head" style="display:none"><div class="brand"><img class="logo" src="${logo}" alt="CANA"><div><div class="brand-name">${entity.name}</div><div class="muted">${entity.descriptor}<br>Kigali, Rwanda · +250 789 408 367</div></div></div><div class="title"><h1>PROFORMA</h1><div class="badge">${escapeHtml(documentDetails.number)} · TAX INCLUSIVE</div><div class="muted">Issued: ${issued}<br>Valid until: ${validUntil}</div></div></header><section class="cards"><div class="card"><div class="label">Prepared for</div><div class="data"><strong>${escapeHtml(client.name)}</strong><br>${escapeHtml(client.phone)}<br>${escapeHtml(client.email)}<br>${escapeHtml(client.address)}</div></div><div class="card"><div class="label">Proforma details</div><div class="data"><strong>Issued: ${issued}</strong><br>Valid until: ${validUntil}${documentDetails.clientReference ? `<br>Client reference: ${escapeHtml(documentDetails.clientReference)}` : ""}</div></div></section><table><thead><tr><th>Product / service</th><th>Qty</th><th>Unit price (tax incl.)</th><th>Amount (tax incl.)</th></tr></thead><tbody>${lines
+      `<!doctype html><html><head><title>${escapeHtml(printNumber)} · Proforma</title><style>@page{size:A4;margin:12mm}body{font-family:Arial,sans-serif;color:#1f2937;margin:0;font-size:10px}.page{max-width:210mm;margin:0 auto;padding:8mm}.head{display:none}.brand{display:flex;gap:10px;align-items:center}.logo{width:48px;max-height:48px;object-fit:contain}.brand-name{font-size:16px;font-weight:700}.muted{font-size:9px;color:#6b7280;line-height:1.45}.title{text-align:right}.title h1{margin:0;font-size:18px}.badge{color:#b42318;font-size:9px;font-weight:bold;letter-spacing:.5px}.cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}.card{border:1px solid #e5e7eb;padding:9px}.label{font-size:8px;color:#b42318;font-weight:bold;letter-spacing:.5px;text-transform:uppercase}.data{margin-top:6px;font-size:10px;line-height:1.6}table{width:100%;border-collapse:collapse;font-size:9px}th{background:#fff;color:#374151;padding:7px;text-align:left;font-size:8px;border-bottom:2px solid #c2413b;text-transform:uppercase}td{padding:7px;border-bottom:1px solid #e5e7eb}th:nth-last-child(-n+3),td:nth-last-child(-n+3){text-align:right}.total{margin:16px 0 0 auto;width:240px;border-top:2px solid #c2413b;padding-top:8px;display:flex;justify-content:space-between;font-size:14px;font-weight:700}.notes{margin-top:16px;background:#fafafa;border-left:2px solid #c2413b;padding:8px;font-size:9px;line-height:1.5}.foot{margin-top:16px;border-top:1px solid #e5e7eb;padding-top:7px;font-size:8px;color:#6b7280}@media print{.page{margin:0;padding:0}}</style></head><body><main class="page">${cananLetterheadMarkup(entity.name)}<h1 style="margin:25px 0 4px;text-align:center;color:#af0808;font:700 26px Georgia,serif;letter-spacing:.4px;text-transform:uppercase">Proforma</h1><p style="margin:0 0 12px;color:#b42318;font:700 9px Arial,sans-serif;letter-spacing:.5px;text-transform:uppercase">${escapeHtml(entity.descriptor)}</p><header class="head" style="display:none"><div class="brand"><img class="logo" src="${logo}" alt="CANA"><div><div class="brand-name">${entity.name}</div><div class="muted">${entity.descriptor}<br>Kigali, Rwanda · +250 789 408 367</div></div></div><div class="title"><h1>PROFORMA</h1><div class="badge">${escapeHtml(printNumber)} · TAX INCLUSIVE</div><div class="muted">Issued: ${issued}<br>Valid until: ${validUntil}</div></div></header><section class="cards"><div class="card"><div class="label">Prepared for</div><div class="data"><strong>${escapeHtml(client.name)}</strong><br>${escapeHtml(client.phone)}<br>${escapeHtml(client.email)}<br>${escapeHtml(client.address)}</div></div><div class="card"><div class="label">Proforma details</div><div class="data"><strong>Issued: ${issued}</strong><br>Valid until: ${validUntil}${documentDetails.clientReference ? `<br>Client reference: ${escapeHtml(documentDetails.clientReference)}` : ""}</div></div></section><table><thead><tr><th>Product / service</th><th>Qty</th><th>Unit price (tax incl.)</th><th>Amount (tax incl.)</th></tr></thead><tbody>${lines
         .filter((line) => line.description.trim())
         .map(
           (line) =>
@@ -165,18 +169,25 @@ export default function ProformaBuilderPage() {
     );
     popup.document.close();
   };
-  const saveProforma = async () => {
-    if (!client.name.trim() || !documentDetails.number.trim() || !lines.some((line) => line.description.trim() && Number(line.quantity) > 0)) return setError("Enter the client, proforma number, and at least one line before saving.");
+  const saveProforma = async (): Promise<SavedProforma | null> => {
+    if (!client.name.trim() || (savedId && !documentDetails.number.trim()) || !lines.some((line) => line.description.trim() && Number(line.quantity) > 0)) {
+      setError("Enter the client, a valid proforma number, and at least one line before saving.");
+      return null;
+    }
     try {
       setError("");
-      const payload = { proformaNumber: documentDetails.number.trim(), company, client, documentDetails, notes, lines };
-      const response = savedId ? await api.put<{ data: { _id: string } }>(`/proformas/${savedId}`, payload) : await api.post<{ data: { _id: string } }>("/proformas", payload);
-      setSavedId(response.data.data._id);
+      const payload = { ...(documentDetails.number.trim() ? { proformaNumber: documentDetails.number.trim() } : {}), company, client, documentDetails, notes, lines };
+      const response = savedId ? await api.put<{ data: SavedProforma }>(`/proformas/${savedId}`, payload) : await api.post<{ data: SavedProforma }>("/proformas", payload);
+      const saved = response.data.data;
+      setSavedId(saved._id);
+      setDocumentDetails((current) => ({ ...current, number: saved.proformaNumber }));
       await loadSavedProformas();
+      return saved;
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save proforma."); }
+    return null;
   };
   const editSaved = (proforma: SavedProforma) => { setSavedId(proforma._id); setCompany(proforma.company || "cana_paints"); setClient({ name: proforma.client?.name || "", phone: proforma.client?.phone || "", email: proforma.client?.email || "", address: proforma.client?.address || "" }); setDocumentDetails({ number: proforma.proformaNumber, issueDate: proforma.documentDetails?.issueDate || new Date().toISOString().slice(0, 10), validUntil: proforma.documentDetails?.validUntil || "", clientReference: proforma.documentDetails?.clientReference || "", paymentTerms: proforma.documentDetails?.paymentTerms || "Payment before delivery" }); setNotes(proforma.notes || ""); setLines(proforma.lines?.length ? proforma.lines : [emptyLine()]); window.scrollTo({ top: 0, behavior: "smooth" }); };
-  const newProforma = () => { setSavedId(""); setCompany("cana_paints"); setClient({ name: "", phone: "", email: "", address: "" }); setDocumentDetails({ number: `PF-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`, issueDate: new Date().toISOString().slice(0, 10), validUntil: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10), clientReference: "", paymentTerms: "Payment before delivery" }); setNotes("All prices are tax-inclusive. This proforma is valid for 7 days from the issue date."); setLines([emptyLine()]); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const newProforma = () => { setSavedId(""); setCompany("cana_paints"); setClient({ name: "", phone: "", email: "", address: "" }); setDocumentDetails({ number: "", issueDate: new Date().toISOString().slice(0, 10), validUntil: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10), clientReference: "", paymentTerms: "Payment before delivery" }); setNotes("All prices are tax-inclusive. This proforma is valid for 7 days from the issue date."); setLines([emptyLine()]); setError(""); window.scrollTo({ top: 0, behavior: "smooth" }); };
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <Link
@@ -210,6 +221,7 @@ export default function ProformaBuilderPage() {
               Proforma number
               <input
                 value={documentDetails.number}
+                placeholder="Assigned automatically when saved"
                 onChange={(event) =>
                   setDocumentDetails({
                     ...documentDetails,

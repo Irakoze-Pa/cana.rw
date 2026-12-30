@@ -4,6 +4,7 @@ import { TreasuryAccount } from "../accounting/accounting.model";
 import { treasuryWorkspace } from "../accounting/accounting.service";
 import Expense from "./expense.model";
 import { authorizeArea, protect } from "../../middleware/auth.middleware";
+import { allocateDocumentNumber, allocateDocumentNumbers } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect, authorizeArea("finance"));
@@ -29,13 +30,6 @@ async function validateFundingAccount(data: any, amount: number) {
   if (amount > balance + 0.0001) throw new Error(`Insufficient funds in ${account.name}. Available: ${balance.toLocaleString("en-RW")} RWF.`);
 }
 
-async function nextExpenseNumber() {
-  const prefix = `EXP-${new Date().getFullYear()}-`;
-  const latest: any = await Expense.findOne({ expenseNumber: new RegExp(`^${prefix}\\d+$`) }).sort({ expenseNumber: -1 }).select("expenseNumber").lean();
-  const previous = Number(String(latest?.expenseNumber || "").slice(prefix.length));
-  return { prefix, sequence: (Number.isFinite(previous) ? previous : 0) + 1 };
-}
-
 router.get("/", async (_req, res, next) => {
   try { await refreshDueCheques(); res.json({ data: await Expense.find().populate("treasuryAccount", "name type institution accountNumber").sort({ date: -1, createdAt: -1 }).lean() }); }
   catch (error) { next(error); }
@@ -51,9 +45,9 @@ router.post("/batch", async (req, res, next) => {
     const invalid = lines.find((line: any) => !line.category || !String(line.description || "").trim() || !Number.isFinite(Number(line.amount)) || Number(line.amount) <= 0);
     if (invalid) throw new Error("Each expense line needs a category, reason, and amount greater than zero.");
     await validateFundingAccount(data, lines.reduce((sum: number, line: any) => sum + Number(line.amount), 0));
-    const nextNumber = await nextExpenseNumber();
+    const expenseNumbers = await allocateDocumentNumbers("EXP", Expense, "expenseNumber", { width: 5, count: lines.length });
     const isCheque = data.method === "bank_cheque"; const now = new Date(); const chequeStatus = isCheque ? (new Date(data.chequeDate).getTime() <= now.getTime() ? "due" : "issued") : "cleared";
-    const expenses = await Expense.create(lines.map((line: any, index: number) => ({ date: data.date, payee: data.payee || "", method: data.method, ...(data.treasuryAccount ? { treasuryAccount: data.treasuryAccount } : {}), reference: data.reference || "", chequeNumber: data.chequeNumber || "", bankName: data.bankName || "", chequeDate: isCheque ? new Date(data.chequeDate) : undefined, chequeStatus, issuedAt: isCheque ? now : undefined, clearedAt: isCheque ? undefined : now, statusHistory: [{ status: chequeStatus, at: now, note: isCheque ? "Expense cheque issued" : "Expense paid" }], notes: data.notes || "", category: line.category, description: String(line.description).trim(), amount: Number(line.amount), expenseNumber: `${nextNumber.prefix}${String(nextNumber.sequence + index).padStart(5, "0")}` })));
+    const expenses = await Expense.create(lines.map((line: any, index: number) => ({ date: data.date, payee: data.payee || "", method: data.method, ...(data.treasuryAccount ? { treasuryAccount: data.treasuryAccount } : {}), reference: data.reference || "", chequeNumber: data.chequeNumber || "", bankName: data.bankName || "", chequeDate: isCheque ? new Date(data.chequeDate) : undefined, chequeStatus, issuedAt: isCheque ? now : undefined, clearedAt: isCheque ? undefined : now, statusHistory: [{ status: chequeStatus, at: now, note: isCheque ? "Expense cheque issued" : "Expense paid" }], notes: data.notes || "", category: line.category, description: String(line.description).trim(), amount: Number(line.amount), expenseNumber: expenseNumbers[index] })));
     res.status(201).json({ data: expenses });
   } catch (error) { next(error); }
 });
@@ -65,9 +59,9 @@ router.post("/", async (req, res, next) => {
     if (!Number.isFinite(amount) || amount <= 0) throw new Error("Expense amount must be greater than zero.");
     if (data.method === "bank_cheque" && (!String(data.chequeNumber || "").trim() || !String(data.bankName || "").trim() || !data.chequeDate)) throw new Error("Cheque number, bank name and maturity date are required for a bank cheque.");
     await validateFundingAccount(data, amount);
-    const nextNumber = await nextExpenseNumber();
+    const expenseNumber = await allocateDocumentNumber("EXP", Expense, "expenseNumber", { width: 5 });
     const { treasuryAccount, ...expenseData } = data;
-    const expense = await Expense.create({ ...expenseData, ...(treasuryAccount ? { treasuryAccount } : {}), expenseNumber: `${nextNumber.prefix}${String(nextNumber.sequence).padStart(5, "0")}`, amount });
+    const expense = await Expense.create({ ...expenseData, ...(treasuryAccount ? { treasuryAccount } : {}), expenseNumber, amount });
     res.status(201).json({ data: expense });
   } catch (error) { next(error); }
 });

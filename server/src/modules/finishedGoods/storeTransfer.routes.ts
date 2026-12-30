@@ -1,4 +1,5 @@
 import { Router } from "express";
+import mongoose from "mongoose";
 import {
   protect,
   authorizeRoles,
@@ -10,6 +11,7 @@ import Transfer from "./storeTransfer.model";
 import Product from "../product/product.model";
 import FinishedGoodsAdjustment from "./finishedGoodsAdjustment.model";
 import { finishedGoodsUnitCost, latestFinishedGoodsCosts } from "./finishedGoodsValuation";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect, authorizeRoles(UserRole.ADMIN, UserRole.STAFF));
@@ -159,52 +161,39 @@ router.post(
             },
           });
       await ensureProductionBalances();
-      const balance = await Balance.findOne({ product, store });
-      if (!balance)
-        return res
-          .status(404)
-          .json({
-            error: { message: "Finished-goods store balance was not found." },
-          });
-      const before = Number(balance.quantity || 0);
-      const after = Number((before + change).toFixed(4));
-      if (after < 0)
-        return res
-          .status(400)
-          .json({
-            error: {
-              message:
-                "This adjustment would make the store quantity negative.",
-            },
-          });
-      const finishedProduct = await Product.findById(product).select(
-        "baseUnit stock status",
-      );
-      if (!finishedProduct || finishedProduct.status !== "Active")
-        return res
-          .status(404)
-          .json({ error: { message: "Select an active finished product." } });
-      balance.quantity = after;
-      await balance.save();
-      finishedProduct.stock = Number(
-        (Number(finishedProduct.stock || 0) + change).toFixed(4),
-      );
-      await finishedProduct.save();
-      const reference = `FGA-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
-      const data = await FinishedGoodsAdjustment.create({
-        product,
-        store,
-        quantityChange: change,
-        quantityBefore: before,
-        quantityAfter: after,
-        unit: finishedProduct.baseUnit || "kg",
-        reference,
-        reason: reason.trim(),
-        performedBy: req.user!.id,
-      });
-      res
-        .status(201)
-        .json({ data: await data.populate(["product", "performedBy"]) });
+      const session = await mongoose.startSession();
+      let adjustmentId = "";
+      try {
+        await session.withTransaction(async () => {
+          const balance = await Balance.findOne({ product, store }).session(session);
+          if (!balance) throw new Error("Finished-goods store balance was not found.");
+          const before = Number(balance.quantity || 0);
+          const after = Number((before + change).toFixed(4));
+          if (after < 0) throw new Error("This adjustment would make the store quantity negative.");
+          const finishedProduct = await Product.findById(product).session(session);
+          if (!finishedProduct || finishedProduct.status !== "Active") throw new Error("Select an active finished product.");
+          balance.quantity = after;
+          await balance.save({ session });
+          finishedProduct.stock = Number((Number(finishedProduct.stock || 0) + change).toFixed(4));
+          await finishedProduct.save({ session });
+          const reference = await allocateDocumentNumber("FGA", FinishedGoodsAdjustment, "reference", { width: 5, session });
+          const [data] = await FinishedGoodsAdjustment.create([{
+            product,
+            store,
+            quantityChange: change,
+            quantityBefore: before,
+            quantityAfter: after,
+            unit: finishedProduct.baseUnit || "kg",
+            reference,
+            reason: reason.trim(),
+            performedBy: req.user!.id,
+          }], { session });
+          adjustmentId = String(data._id);
+        });
+      } finally {
+        await session.endSession();
+      }
+      res.status(201).json({ data: await FinishedGoodsAdjustment.findById(adjustmentId).populate(["product", "performedBy"]) });
     } catch (error) {
       next(error);
     }
@@ -227,34 +216,40 @@ router.post("/transfers", async (req: AuthRequest, res, next) => {
         "Select a product, different stores, and a positive transfer quantity.",
       );
     await ensureProductionBalances();
-    const source = await Balance.findOneAndUpdate(
-      { product, store: fromStore, quantity: { $gte: amount } },
-      { $inc: { quantity: -amount } },
-      { new: true },
-    );
-    if (!source)
-      throw new Error(
-        "Insufficient stock in the source store for this transfer.",
-      );
-    await Balance.findOneAndUpdate(
-      { product, store: toStore },
-      { $inc: { quantity: amount } },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    );
-    const finishedProduct = await Product.findById(product).select("baseUnit");
-    if (!finishedProduct) throw new Error("Finished product not found.");
-    const reference = `FGT-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
-    const data = await Transfer.create({
-      product,
-      fromStore,
-      toStore,
-      quantity: amount,
-      unit: finishedProduct.baseUnit || "kg",
-      reference,
-      notes: typeof notes === "string" ? notes.trim() : "",
-      performedBy: req.user!.id,
-    });
-    res.status(201).json({ data });
+    const session = await mongoose.startSession();
+    let transferId = "";
+    try {
+      await session.withTransaction(async () => {
+        const source = await Balance.findOneAndUpdate(
+          { product, store: fromStore, quantity: { $gte: amount } },
+          { $inc: { quantity: -amount } },
+          { new: true, session },
+        );
+        if (!source) throw new Error("Insufficient stock in the source store for this transfer.");
+        await Balance.findOneAndUpdate(
+          { product, store: toStore },
+          { $inc: { quantity: amount } },
+          { upsert: true, new: true, setDefaultsOnInsert: true, session },
+        );
+        const finishedProduct = await Product.findById(product).session(session);
+        if (!finishedProduct || finishedProduct.status !== "Active") throw new Error("Finished product not found or inactive.");
+        const reference = await allocateDocumentNumber("FGT", Transfer, "reference", { width: 5, session });
+        const [data] = await Transfer.create([{
+          product,
+          fromStore,
+          toStore,
+          quantity: amount,
+          unit: finishedProduct.baseUnit || "kg",
+          reference,
+          notes: typeof notes === "string" ? notes.trim() : "",
+          performedBy: req.user!.id,
+        }], { session });
+        transferId = String(data._id);
+      });
+    } finally {
+      await session.endSession();
+    }
+    res.status(201).json({ data: await Transfer.findById(transferId).populate(["product", "performedBy"]) });
   } catch (error) {
     next(error);
   }

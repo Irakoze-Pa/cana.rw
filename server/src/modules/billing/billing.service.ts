@@ -3,6 +3,7 @@ import { TreasuryAccount } from "../accounting/accounting.model";
 import SalesOrder from "../sales/salesOrder.model";
 import User, { UserRole } from "../../models/users";
 import { BillingSequence, CustomerOpeningBalance, Invoice, Payment } from "./billing.model";
+import { allocateDocumentNumber, currentBusinessYear } from "../../utils/documentSequence";
 
 /**
  * Use the highest issued number, rather than the number of records.  Counting
@@ -14,21 +15,10 @@ const sequence = async (
   model: mongoose.Model<any>,
   field: string,
 ) => {
-  const year = new Date().getFullYear();
-  const numberPrefix = `${prefix}-${year}-`;
-  const latest = await model
-    .findOne({ [field]: new RegExp(`^${numberPrefix}\\d+$`) })
-    .sort({ [field]: -1 })
-    .select(field)
-    .lean();
-  const previous = Number(
-    String(latest?.[field] || "").slice(numberPrefix.length),
-  );
-  const next = Number.isFinite(previous) ? previous + 1 : 1;
-  return `${numberPrefix}${String(next).padStart(5, "0")}`;
+  return allocateDocumentNumber(prefix, model, field, { width: 5 });
 };
 const nextReceiptNumber = async (session?: mongoose.ClientSession) => {
-  const year = new Date().getFullYear();
+  const year = currentBusinessYear();
   const prefix = `RCT-${year}-`;
   const latest = await Payment.findOne({ receiptNumber: new RegExp(`^${prefix}\\d+$`) })
     .sort({ receiptNumber: -1 }).select("receiptNumber")

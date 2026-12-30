@@ -5,6 +5,7 @@ import Inventory from "../inventory/inventory.model";
 import InventoryTransaction from "../inventory/inventoryTransaction.model";
 import RawMaterialLot from "./rawMaterialLot.model";
 import SupplierMaterial from "./supplierMaterial.model";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 import Formula from "../formula/formula.model";
 import RawMaterialConsumption from "../production/materialConsumption/materialConsumption.model";
 import { resolveCurrentMaterialPrices } from "./materialPrice.service";
@@ -223,13 +224,7 @@ export const createRawMaterial = async (
   data: CreateRawMaterialData
 ) => {
   const requestedCode = data.code?.trim().toUpperCase();
-  const year = new Date().getFullYear();
-  const existingCodes = await RawMaterial.find({ code: new RegExp(`^RM-${year}-\\d+$`) }).select("code").lean();
-  const nextSequence = existingCodes.reduce((highest, material) => {
-    const sequence = Number(String(material.code).split("-").pop());
-    return Number.isFinite(sequence) ? Math.max(highest, sequence) : highest;
-  }, 0) + 1;
-  const code = requestedCode || `RM-${year}-${String(nextSequence).padStart(5, "0")}`;
+  const code = requestedCode || await allocateDocumentNumber("RM", RawMaterial, "code", { width: 5 });
 
   const product = await resolveStickerProduct(
     data.appliesToProduct,

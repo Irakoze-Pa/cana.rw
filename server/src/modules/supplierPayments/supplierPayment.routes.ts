@@ -8,6 +8,7 @@ import { TreasuryAccount } from "../accounting/accounting.model";
 import { treasuryWorkspace } from "../accounting/accounting.service";
 import { authorizeArea, protect } from "../../middleware/auth.middleware";
 import { AppError } from "../../core/http";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 router.use(protect, authorizeArea("finance", "procurement"));
@@ -18,10 +19,7 @@ const invalid = (message: string) => new AppError(400, "SUPPLIER_SETTLEMENT_INVA
 const conflict = (message: string) => new AppError(409, "SUPPLIER_SETTLEMENT_CONFLICT", message);
 const amountOf = (value: unknown) => Number(Number(value).toFixed(2));
 const nextNumber = async (prefix: string, model: mongoose.Model<any>, field: string) => {
-  const year = new Date().getFullYear(); const numberPrefix = `${prefix}-${year}-`;
-  const latest = await model.findOne({ [field]: new RegExp(`^${numberPrefix}\\d+$`) }).sort({ [field]: -1 }).select(field).lean();
-  const previous = Number(String(latest?.[field] || "").slice(numberPrefix.length));
-  return `${numberPrefix}${String((Number.isFinite(previous) ? previous : 0) + 1).padStart(5, "0")}`;
+  return allocateDocumentNumber(prefix, model, field, { width: 5 });
 };
 const populatedPayment = (id: unknown) => SupplierPayment.findById(id).populate("supplier", "name code").populate("purchaseOrder", "poNumber total").populate("purchaseOrderAllocations.purchaseOrder", "poNumber total").populate("openingPayable", "openingNumber amount balance status description").populate("treasuryAccount", "name type institution accountNumber").lean();
 const refId = (value: any) => String(value?._id || value || "");

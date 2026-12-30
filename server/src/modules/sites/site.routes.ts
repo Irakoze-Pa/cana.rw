@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { authorizeArea, protect, type AuthRequest } from "../../middleware/auth.middleware";
 import upload from "../product/product.upload";
 import cloudinary from "../../config/cloudinary";
+import { allocateDocumentNumber } from "../../utils/documentSequence";
 
 const router = Router();
 const profile = "fullName phone email businessName address tin";
@@ -77,7 +78,7 @@ router.post("/", upload.single("image"), async (req: AuthRequest, res, next) => 
     const data = parseSite(req.body || {});
     const customerId = await createCustomerFromSite(req.body || {}, data.address);
     if (customerId) data.customer = customerId;
-    const siteCode = `SITE-${new Date().getFullYear()}-${String((await Site.countDocuments()) + 1).padStart(4, "0")}`;
+    const siteCode = await allocateDocumentNumber("SITE", Site, "siteCode", { width: 4 });
     const created = await Site.create({ ...data, ...(req.file ? { image: await uploadSiteImage(req.file) } : {}), siteCode, createdBy: req.user!.id });
     await created.populate("customer", profile);
     await created.populate("responsible", "fullName phone department jobTitle");
