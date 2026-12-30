@@ -27,7 +27,7 @@ import {
 import User from "../../models/users";
 import Inventory from "../inventory/inventory.model";
 import FinishedGoodsStoreBalance from "../finishedGoods/storeBalance.model";
-import ProductionBatch from "../production/productionBatch/productionBatch.model";
+import { finishedGoodsUnitCost, latestFinishedGoodsCosts } from "../finishedGoods/finishedGoodsValuation";
 
 const router = Router();
 router.use(protect, authorizeRoles("admin", "staff"));
@@ -138,7 +138,10 @@ router.post("/period-review/:year/complete", async (req: AuthRequest, res, next)
       buildLedger(),
       AccountingJournal.countDocuments({ status: "draft", date: { $gte: start, $lte: end } }),
       Inventory.find().select("unit quantity averageCostPerUnit").lean(),
-      FinishedGoodsStoreBalance.find().select("product store quantity").populate("product", "baseUnit").lean(),
+      FinishedGoodsStoreBalance.find()
+        .select("product store quantity")
+        .populate("product", "name code baseUnit unit")
+        .lean(),
     ]);
     const period = filterLedger(allLedger, `${year}-01-01`, `${year}-12-31`);
     const asAt = filterLedger(allLedger, undefined, `${year}-12-31`);
@@ -151,16 +154,36 @@ router.post("/period-review/:year/complete", async (req: AuthRequest, res, next)
       return res.status(409).json({ message: "The trial balance or statement of financial position does not balance. Resolve the difference before completing the review." });
     }
     const productIds = storeBalances.map((balance: any) => balance.product?._id).filter(Boolean);
-    const costedBatches = productIds.length ? await ProductionBatch.find({ product: { $in: productIds }, status: "Completed", costPerKg: { $gt: 0 } }).select("product costPerKg costPerPack").sort({ updatedAt: -1 }).lean() : [];
-    const latestCostByProduct = new Map<string, any>();
-    costedBatches.forEach((batch: any) => { const id = String(batch.product); if (!latestCostByProduct.has(id)) latestCostByProduct.set(id, batch); });
-    let finishedGoodsMissingCostCount = 0;
+    const latestCostByProduct = await latestFinishedGoodsCosts(productIds);
+    const finishedGoodsMissingProductIds = new Set<string>();
+    const finishedGoodsMissingCostItems: Array<{
+      product: string;
+      productName: string;
+      productCode: string;
+      store: string;
+      quantity: number;
+      unit: string;
+    }> = [];
     const finishedGoodsValueByStore: Record<string, number> = { production: 0, sales: 0 };
     storeBalances.forEach((balance: any) => {
-      const cost = latestCostByProduct.get(String(balance.product?._id || balance.product));
-      const costPerUnit = balance.product?.baseUnit === "pcs" ? Number(cost?.costPerPack || 0) : Number(cost?.costPerKg || 0);
-      if (Number(balance.quantity || 0) > 0 && costPerUnit <= 0) finishedGoodsMissingCostCount += 1;
-      finishedGoodsValueByStore[String(balance.store)] = Number(((finishedGoodsValueByStore[String(balance.store)] || 0) + Number(balance.quantity || 0) * costPerUnit).toFixed(2));
+      const valuation = finishedGoodsUnitCost(balance.product, latestCostByProduct);
+      const quantity = Number(balance.quantity || 0);
+      if (quantity > 0 && valuation.costPerUnit <= 0) {
+        const productId = String(balance.product?._id || balance.product || "");
+        if (productId) finishedGoodsMissingProductIds.add(productId);
+        finishedGoodsMissingCostItems.push({
+          product: productId,
+          productName: String(balance.product?.name || "Unknown product"),
+          productCode: String(balance.product?.code || ""),
+          store: String(balance.store || ""),
+          quantity,
+          unit: String(balance.product?.baseUnit || balance.product?.unit || "unit"),
+        });
+      }
+      const store = String(balance.store);
+      finishedGoodsValueByStore[store] = Number(
+        ((finishedGoodsValueByStore[store] || 0) + quantity * valuation.costPerUnit).toFixed(2),
+      );
     });
     const reviewedAt = new Date();
     const snapshot = {
@@ -183,7 +206,8 @@ router.post("/period-review/:year/complete", async (req: AuthRequest, res, next)
       salesStoreQuantity: Number(storeBalances.filter((item: any) => item.store === "sales").reduce((sum, item: any) => sum + Number(item.quantity || 0), 0).toFixed(3)),
       salesStoreValue: finishedGoodsValueByStore.sales || 0,
       finishedGoodsInventoryValue: Number(((finishedGoodsValueByStore.production || 0) + (finishedGoodsValueByStore.sales || 0)).toFixed(2)),
-      finishedGoodsMissingCostCount,
+      finishedGoodsMissingCostCount: finishedGoodsMissingProductIds.size,
+      finishedGoodsMissingCostItems,
       ledgerEntryCount: period.length,
       draftJournalCount,
       capturedAt: reviewedAt,

@@ -5,7 +5,7 @@ import api from "@/services/api";
 
 type ContactFormData = { name: string; phone: string; email: string; service: string; message: string };
 const initialFormData: ContactFormData = { name: "", phone: "", email: "", service: "", message: "" };
-const phoneNumber = "+250789408367"; const whatsappUrl = "https://wa.me/250789408367"; const emailAddress = "info@cbg.rw"; const mapsUrl = "https://www.google.com/maps/search/?api=1&query=Remera%20Kwa%20Rwahama%2C%20Kigali%2C%20Rwanda"; const mapsEmbed = "https://www.google.com/maps?q=Remera%20Kwa%20Rwahama%2C%20Kigali%2C%20Rwanda&output=embed";
+const phoneNumber = "+250789408367"; const whatsappUrl = "https://wa.me/250789408367"; const emailAddress = "info@cana.rw"; const mapsUrl = "https://www.google.com/maps/search/?api=1&query=Remera%20Kwa%20Rwahama%2C%20Kigali%2C%20Rwanda"; const mapsEmbed = "https://www.google.com/maps?q=Remera%20Kwa%20Rwahama%2C%20Kigali%2C%20Rwanda&output=embed";
 
 export default function Contact() {
   const [formData, setFormData] = useState<ContactFormData>(initialFormData); const [submitted, setSubmitted] = useState(false); const [isSubmitting, setIsSubmitting] = useState(false); const [error, setError] = useState("");

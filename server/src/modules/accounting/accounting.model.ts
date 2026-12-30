@@ -214,6 +214,7 @@ const periodReviewSchema = new Schema({
     salesStoreValue: { type: Number, default: 0 },
     finishedGoodsInventoryValue: { type: Number, default: 0 },
     finishedGoodsMissingCostCount: { type: Number, default: 0 },
+    finishedGoodsMissingCostItems: { type: [Schema.Types.Mixed], default: [] },
     ledgerEntryCount: { type: Number, default: 0 },
     draftJournalCount: { type: Number, default: 0 },
     capturedAt: Date,

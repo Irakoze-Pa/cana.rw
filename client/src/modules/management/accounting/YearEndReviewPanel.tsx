@@ -12,6 +12,7 @@ import {
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
+import { Link } from "react-router-dom";
 import api from "@/services/api";
 import { useToast } from "@/context/toastContext";
 import { useConfirmation } from "@/context/confirmationContext";
@@ -45,9 +46,19 @@ type ReviewSnapshot = {
   salesStoreValue?: number;
   finishedGoodsInventoryValue?: number;
   finishedGoodsMissingCostCount?: number;
+  finishedGoodsMissingCostItems?: MissingCostItem[];
   ledgerEntryCount?: number;
   draftJournalCount?: number;
   capturedAt?: string;
+};
+
+type MissingCostItem = {
+  product: string;
+  productName: string;
+  productCode?: string;
+  store: string;
+  quantity: number;
+  unit: string;
 };
 
 type Review = {
@@ -83,6 +94,7 @@ type InventorySummary = { totalItems?: number; totalInventoryValue?: number };
 type FinishedBalance = {
   store: string;
   quantity: number;
+  product?: { _id?: string; name?: string; code?: string; baseUnit?: string; unit?: string } | null;
   valuation?: { inventoryValue?: number; status?: string };
 };
 
@@ -292,11 +304,26 @@ export default function YearEndReviewPanel({
     : finishedBalances
         .filter((item) => item.store === "sales")
         .reduce((sum, item) => sum + Number(item.valuation?.inventoryValue || 0), 0);
+  const liveMissingCostItems: MissingCostItem[] = finishedBalances
+    .filter((item) => Number(item.quantity || 0) > 0 && item.valuation?.status === "missing_cost")
+    .map((item) => ({
+      product: String(item.product?._id || ""),
+      productName: item.product?.name || "Unknown product",
+      productCode: item.product?.code || "",
+      store: item.store,
+      quantity: Number(item.quantity || 0),
+      unit: item.product?.baseUnit || item.product?.unit || "unit",
+    }));
+  const liveMissingProductIds = new Set(
+    liveMissingCostItems.map((item) => item.product || item.productName),
+  );
   const finishedLinesWithoutCost = isReviewed
     ? Number(review?.snapshot?.finishedGoodsMissingCostCount || 0)
-    : finishedBalances.filter(
-        (item) => Number(item.quantity || 0) > 0 && item.valuation?.status === "missing_cost",
-      ).length;
+    : liveMissingProductIds.size;
+  const savedMissingCostItems = review?.snapshot?.finishedGoodsMissingCostItems || [];
+  const missingCostItems = isReviewed && savedMissingCostItems.length
+    ? savedMissingCostItems
+    : liveMissingCostItems;
   const savedQuantityByUnit = review?.snapshot?.rawMaterialQuantityByUnit || {};
   const savedQuantityEntries = Object.entries(savedQuantityByUnit).filter(([, quantity]) => Number(quantity) > 0);
   const displaySummary = isReviewed && review?.snapshot
@@ -381,6 +408,7 @@ export default function YearEndReviewPanel({
 
   const printReview = () => {
     const printSummary = displaySummary;
+    const printMissingCostItems = isReviewed ? savedMissingCostItems : liveMissingCostItems;
     const stockRows: string[][] = [
       ...(isReviewed && savedQuantityEntries.length
         ? savedQuantityEntries.map(([unit, quantity]) => [
@@ -392,6 +420,13 @@ export default function YearEndReviewPanel({
       ["Production Store value", money(productionValue)],
       ["Sales Store value", money(salesValue)],
       ["Finished-goods lines without a batch cost", String(finishedLinesWithoutCost)],
+      ...(isReviewed && finishedLinesWithoutCost > 0 && savedMissingCostItems.length === 0
+        ? [["Product details", "Not captured in this saved snapshot"]]
+        : []),
+      ...printMissingCostItems.map((item) => [
+        `${item.productName}${item.productCode ? ` · ${item.productCode}` : ""} — ${item.store} store`,
+        `${Number(item.quantity).toLocaleString("en-RW", { maximumFractionDigits: 3 })} ${item.unit}`,
+      ]),
     ];
     printCanaDocument({
       title: `${year} Year-end Review`,
@@ -697,11 +732,53 @@ export default function YearEndReviewPanel({
               <StockMetric label="Production Store" value={money(productionValue)} />
               <StockMetric label="Sales Store" value={money(salesValue)} />
               <StockMetric
-                label="Uncosted finished goods"
+                label="Products missing cost"
                 value={String(finishedLinesWithoutCost)}
                 warning={finishedLinesWithoutCost > 0}
               />
             </div>
+            {finishedLinesWithoutCost > 0 && (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[10px] font-extrabold uppercase tracking-wide text-amber-950">
+                    {isReviewed && savedMissingCostItems.length
+                      ? "Products in saved snapshot"
+                      : isReviewed
+                        ? "Current stock needing a cost"
+                        : "Stocked products needing a cost"}
+                  </p>
+                  <Link to="/management/inventory/finished-goods" className="text-[10px] font-extrabold text-amber-950 underline underline-offset-2">
+                    Open finished goods
+                  </Link>
+                </div>
+                {missingCostItems.length > 0 ? (
+                  <div className="mt-2 max-h-36 divide-y divide-amber-200/70 overflow-y-auto">
+                    {missingCostItems.map((item, index) => (
+                      <div key={`${item.product || item.productName}-${item.store}-${index}`} className="flex items-start justify-between gap-3 py-2 text-[10px]">
+                        <div className="min-w-0">
+                          <p className="truncate font-bold text-amber-950">
+                            {item.productName}{item.productCode ? ` · ${item.productCode}` : ""}
+                          </p>
+                          <p className="mt-0.5 text-amber-900">
+                            {item.store === "production" ? "Production Store" : item.store === "sales" ? "Sales Store" : item.store}
+                          </p>
+                        </div>
+                        <span className="shrink-0 font-extrabold tabular-nums text-amber-950">
+                          {Number(item.quantity).toLocaleString("en-RW", { maximumFractionDigits: 3 })} {item.unit}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-1 text-[10px] leading-4 text-amber-900">
+                    This saved review recorded the count but did not save product names. The link opens today’s finished-goods valuation list.
+                  </p>
+                )}
+                {isReviewed && savedMissingCostItems.length === 0 && missingCostItems.length > 0 && (
+                  <p className="mt-1 text-[9px] text-amber-800">These are current stock details, not names stored in the completed snapshot.</p>
+                )}
+              </div>
+            )}
             {isReviewed && savedQuantityEntries.length > 0 && (
               <div className="mt-3 border-t border-slate-100 pt-3">
                 <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">Raw-material quantities by unit</p>

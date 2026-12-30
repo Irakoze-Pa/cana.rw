@@ -26,7 +26,6 @@ const InventoryPage = () => {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [groupFilter, setGroupFilter] = useState<

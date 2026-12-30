@@ -387,14 +387,16 @@ export default function FinishedGoodsPage() {
       0,
     );
   const totalFinishedGoodsValue = productionValue + salesValue;
-  const missingCostProducts = products.filter(
-    (product) =>
-      !balances.some(
-        (balance) =>
-          balance.product?._id === product._id &&
-          balance.valuation?.status === "costed",
-      ),
-  );
+  const missingCostProducts = products.filter((product) => {
+    const quantity =
+      balanceFor(product._id, "production") + balanceFor(product._id, "sales");
+    const hasCost = balances.some(
+      (balance) =>
+        balance.product?._id === product._id &&
+        balance.valuation?.status === "costed",
+    );
+    return quantity > 0 && !hasCost;
+  });
   const valuationFor = (productId: string) =>
     balances.find((balance) => balance.product?._id === productId)?.valuation;
   const printFinishedGoodsValuation = () =>
@@ -862,21 +864,34 @@ export default function FinishedGoodsPage() {
         />
       </section>
       {catalogue === "paint" && missingCostProducts.length > 0 && (
-        <section className="flex flex-col gap-2 border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
-          <p>
-            <strong>
-              {missingCostProducts.length} product
-              {missingCostProducts.length === 1 ? "" : "s"}
-            </strong>{" "}
-            have stock but no completed costed production batch. Their value is
-            excluded until production cost is available.
-          </p>
-          <Link
-            to="/management/production/batches"
-            className="shrink-0 font-extrabold text-amber-950 underline"
-          >
-            Review batches
-          </Link>
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <p className="font-extrabold">
+                {missingCostProducts.length} stocked product
+                {missingCostProducts.length === 1 ? "" : "s"} need a production cost
+              </p>
+              <p className="mt-0.5 text-[10px] leading-4 text-amber-900">
+                Their current stock value is excluded until a completed batch cost is available.
+              </p>
+            </div>
+            <Link
+              to="/management/production/batches"
+              className="shrink-0 font-extrabold text-amber-950 underline underline-offset-2"
+            >
+              Review production batches
+            </Link>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {missingCostProducts.map((product) => (
+              <span key={product._id} className="rounded-lg border border-amber-200 bg-white/70 px-2.5 py-1.5 text-[10px] font-bold">
+                {product.name} · {stockWithPacks(
+                  balanceFor(product._id, "production") + balanceFor(product._id, "sales"),
+                  product,
+                )}
+              </span>
+            ))}
+          </div>
         </section>
       )}
       <section className="grid gap-4 xl:grid-cols-[.95fr_1.55fr]">

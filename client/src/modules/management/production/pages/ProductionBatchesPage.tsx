@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   CalendarDays,
+  Calculator,
   CheckCircle2,
   ClipboardList,
   Eye,
@@ -27,6 +28,7 @@ import {
   deleteProductionBatch,
   getProductionBatchById,
   getProductionBatches,
+  revalueProductionBatchCost,
   updateProductionBatch,
 } from "../services/productionBatch.service";
 
@@ -39,6 +41,7 @@ import { printCanaDocument } from "../../utils/printCanaDocument";
 import { useConfirmation } from "@/context/confirmationContext";
 import { getMaterialConsumptions } from "../../rawMaterialConsumption/services/materialConsumption.service";
 import { getFormulaById } from "../../formula/services/formula.service";
+import { useToast } from "@/context/toastContext";
 
 // =====================================================
 // STATUS STYLE
@@ -128,6 +131,27 @@ function formatPackOutput(quantityKg?: number, packSizeKg = 30): string {
 
 function canDeleteBatch(batch: ProductionBatch): boolean {
   return batch.status === "Planned";
+}
+
+function batchNeedsCostReview(batch: ProductionBatch): boolean {
+  if (batch.status !== "Completed") return false;
+  const outputs = Array.isArray(batch.outputs) ? batch.outputs : [];
+  if (outputs.length) {
+    const producedOutputs = outputs.filter(
+      (output) => Number(output.actualQuantity || output.plannedQuantity || 0) > 0,
+    );
+    return !batch.costedAt || producedOutputs.some(
+      (output) => Number(output.allocatedCost || 0) <= 0 || Number(output.costPerPack || 0) <= 0,
+    );
+  }
+  const product = typeof batch.product === "object" ? batch.product : undefined;
+  const hasPackSize = Number(product?.packSizeKg || 0) > 0;
+  return (
+    !batch.costedAt ||
+    Number(batch.totalActualCost || 0) <= 0 ||
+    Number(batch.costPerKg || 0) <= 0 ||
+    (hasPackSize && Number(batch.costPerPack || 0) <= 0)
+  );
 }
 
 async function printBatchRecord(batch: ProductionBatch) {
@@ -354,6 +378,7 @@ async function printBatchRecord(batch: ProductionBatch) {
 
 const ProductionBatchesPage = () => {
   const { confirm } = useConfirmation();
+  const { toast } = useToast();
   const navigate = useNavigate();
   // =================================================
   // DATA
@@ -480,12 +505,14 @@ const ProductionBatchesPage = () => {
     const completedOutput = batches
       .filter((batch) => batch.status === "Completed")
       .reduce((total, batch) => total + Number(batch.actualQuantity || 0), 0);
+    const costReviewCount = batches.filter(batchNeedsCostReview).length;
 
     return {
       active: active.length,
       awaitingMaterialIssue,
       awaitingOutput,
       completedOutput,
+      costReviewCount,
     };
   }, [batches]);
 
@@ -623,6 +650,24 @@ const ProductionBatchesPage = () => {
     }
   };
 
+  const handleRevalueCost = async (batch: ProductionBatch) => {
+    const approved = await confirm({
+      title: "Rebuild production cost",
+      description: `Recalculate ${batch.batchNo} from its posted material issues and returns, recorded output, and saved production overhead. This updates cost records only; it does not change posted stock quantities.`,
+      confirmLabel: "Rebuild cost",
+      tone: "warning",
+    });
+    if (!approved) return;
+    try {
+      const updated = await revalueProductionBatchCost(batch._id);
+      if (selectedBatch?._id === batch._id) setSelectedBatch(updated);
+      await loadData(true);
+      toast(`${batch.batchNo} production cost was rebuilt.`, "success");
+    } catch (cause) {
+      toast(cause instanceof Error ? cause.message : "Unable to rebuild this batch cost.", "error");
+    }
+  };
+
   // =================================================
   // RENDER
   // =================================================
@@ -669,7 +714,7 @@ const ProductionBatchesPage = () => {
         </div>
       </div>
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <OperationalMetric
           label="Active batches"
           value={operationalSummary.active}
@@ -689,6 +734,12 @@ const ProductionBatchesPage = () => {
           label="Completed output"
           value={`${formatNumber(operationalSummary.completedOutput)} kg`}
           detail="Posted to Production Store"
+        />
+        <OperationalMetric
+          label="Cost needs review"
+          value={operationalSummary.costReviewCount}
+          detail="Completed batches with missing cost data"
+          warning={operationalSummary.costReviewCount > 0}
         />
       </section>
 
@@ -928,6 +979,11 @@ const ProductionBatchesPage = () => {
                         >
                           {batch.status}
                         </span>
+                        {batchNeedsCostReview(batch) && (
+                          <span className="mt-1.5 block text-[10px] font-extrabold text-amber-800">
+                            Cost incomplete
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-5 py-4">
@@ -961,6 +1017,18 @@ const ProductionBatchesPage = () => {
                           >
                             <Printer size={16} />
                           </button>
+
+                          {batchNeedsCostReview(batch) && (
+                            <button
+                              type="button"
+                              disabled={refreshing}
+                              onClick={() => void handleRevalueCost(batch)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-2 text-[10px] font-extrabold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                              title="Rebuild batch cost from its posted records"
+                            >
+                              <Calculator size={14} /> Fix cost
+                            </button>
+                          )}
 
                           {(batch.status === "In Progress" ||
                             batch.status === "Paused") && (
@@ -1135,20 +1203,22 @@ function OperationalMetric({
   label,
   value,
   detail,
+  warning = false,
 }: {
   label: string;
   value: string | number;
   detail: string;
+  warning?: boolean;
 }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-      <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+    <div className={`rounded-xl border bg-white px-4 py-3 shadow-sm ${warning ? "border-amber-200" : "border-slate-200"}`}>
+      <p className={`text-xs font-bold uppercase tracking-wide ${warning ? "text-amber-800" : "text-slate-500"}`}>
         {label}
       </p>
-      <p className="mt-1 text-xl font-extrabold tracking-tight text-slate-950">
+      <p className={`mt-1 text-xl font-extrabold tracking-tight ${warning ? "text-amber-950" : "text-slate-950"}`}>
         {value}
       </p>
-      <p className="mt-0.5 text-xs text-slate-500">{detail}</p>
+      <p className={`mt-0.5 text-xs ${warning ? "text-amber-800" : "text-slate-500"}`}>{detail}</p>
     </div>
   );
 }

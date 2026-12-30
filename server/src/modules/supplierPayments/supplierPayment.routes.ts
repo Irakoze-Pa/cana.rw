@@ -42,6 +42,36 @@ const isCommitted = (payment: any) =>
   !payment.chequeStatus || committedChequeStatuses.includes(payment.chequeStatus);
 const isCleared = (payment: any) =>
   !payment.chequeStatus || payment.chequeStatus === "cleared";
+const lotSupplierPayableExpression = () => ({
+  $ifNull: [
+    "$supplierPayableAmount",
+    {
+      $cond: [
+        { $gt: [{ $ifNull: ["$receivedPurchaseQuantity", 0] }, 0] },
+        {
+          $multiply: [
+            "$receivedPurchaseQuantity",
+            { $ifNull: ["$purchaseUnitCost", "$unitCost"] },
+            {
+              $cond: [
+                {
+                  $and: [
+                    { $eq: ["$vatTreatment", "standard"] },
+                    { $gt: [{ $ifNull: ["$vatRate", 0] }, 0] },
+                    { $ne: ["$supplierPriceIncludesVat", true] },
+                  ],
+                },
+                { $add: [1, { $divide: ["$vatRate", 100] }] },
+                1,
+              ],
+            },
+          ],
+        },
+        { $multiply: ["$receivedQuantity", "$unitCost"] },
+      ],
+    },
+  ],
+});
 
 async function committedPaymentsForOrders(orderIds: mongoose.Types.ObjectId[], excludePaymentId?: mongoose.Types.ObjectId) {
   if (!orderIds.length) return [];
@@ -77,7 +107,7 @@ async function receivedValueForPurchaseOrder(purchaseOrder: unknown) {
   if (!purchaseOrder || !mongoose.Types.ObjectId.isValid(String(purchaseOrder))) return 0;
   const rows = await RawMaterialLot.aggregate([
     { $match: { purchaseOrder: new mongoose.Types.ObjectId(String(purchaseOrder)), excludeFromSupplierPayable: { $ne: true } } },
-    { $group: { _id: null, total: { $sum: { $multiply: ["$receivedQuantity", "$unitCost"] } } } },
+    { $group: { _id: null, total: { $sum: lotSupplierPayableExpression() } } },
   ]);
   return amountOf(rows[0]?.total || 0);
 }
@@ -103,7 +133,7 @@ router.get("/payable-orders", async (_req, res, next) => {
         .lean(),
       RawMaterialLot.aggregate([
         { $match: { purchaseOrder: { $exists: true, $ne: null }, excludeFromSupplierPayable: { $ne: true } } },
-        { $group: { _id: "$purchaseOrder", receivedTotal: { $sum: { $ifNull: ["$supplierPayableAmount", { $multiply: ["$receivedQuantity", "$unitCost"] }] } }, grnCount: { $sum: 1 }, lastReceivedAt: { $max: "$receivedAt" } } },
+        { $group: { _id: "$purchaseOrder", receivedTotal: { $sum: lotSupplierPayableExpression() }, grnCount: { $sum: 1 }, lastReceivedAt: { $max: "$receivedAt" } } },
       ]),
       SupplierPayment.find({ $or: [{ purchaseOrder: { $exists: true } }, { "purchaseOrderAllocations.0": { $exists: true } }] })
         .select("supplier purchaseOrder purchaseOrderAllocations amount method chequeStatus")

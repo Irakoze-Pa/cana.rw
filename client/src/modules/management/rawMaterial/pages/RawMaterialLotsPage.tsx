@@ -49,6 +49,9 @@ const packEquivalent = (quantity: number, unit: string, sizes?: number[]) => !si
 const receivedPackLabel = (lot: Lot) => lot.receivedPackQuantity && lot.receivedPackSize
   ? `${lot.receivedPackQuantity} packs × ${lot.receivedPackSize} ${lot.unit}`
   : packEquivalent(Number(lot.receivedQuantity), lot.unit, lot.rawMaterial?.packSizes);
+const vatSettings = (applies: boolean) => applies
+  ? { vatTreatment: "standard", vatRate: "18", priceIncludesVat: true, inputVatRecoverable: true }
+  : { vatTreatment: "out_of_scope", vatRate: "0", priceIncludesVat: false, inputVatRecoverable: false };
 const receiptLinesForOrder = (order: OpenPurchaseOrder): PurchaseReceiptLine[] => order.items.map((item) => {
   const raw = typeof item.rawMaterial === "string" ? null : item.rawMaterial;
   const stockUnit = String(item.stockUnit || raw?.unit || item.unit);
@@ -56,7 +59,7 @@ const receiptLinesForOrder = (order: OpenPurchaseOrder): PurchaseReceiptLine[] =
   const packSizes = item.unit.toLowerCase() === stockUnit.toLowerCase() && typeof item.rawMaterial !== "string"
     ? (item.rawMaterial.packSizes || []).map(Number).filter((size) => size > 0)
     : [];
-  return { rawMaterial: typeof item.rawMaterial === "string" ? item.rawMaterial : item.rawMaterial._id || "", name: typeof item.rawMaterial === "string" ? "Raw material" : item.rawMaterial.name || "Raw material", code: typeof item.rawMaterial === "string" ? "" : item.rawMaterial.code || "", unit: item.unit, stockUnit, conversionFactor, orderedQuantity: Number(item.quantity || 0), receivedQuantity: order.status === "approved" ? String(item.quantity || "") : "", receiveByPack: false, packSizes, packSize: packSizes[0] || 0, unitCost: item.unitPrice ? String(item.unitPrice) : "", lotNumber: "" };
+  return { rawMaterial: typeof item.rawMaterial === "string" ? item.rawMaterial : item.rawMaterial._id || "", name: typeof item.rawMaterial === "string" ? "Raw material" : item.rawMaterial.name || "Raw material", code: typeof item.rawMaterial === "string" ? "" : item.rawMaterial.code || "", unit: item.unit, stockUnit, conversionFactor, orderedQuantity: Number(item.quantity || 0), receivedQuantity: order.status === "approved" ? String(item.quantity || "") : "", receiveByPack: false, packSizes, packSize: packSizes[0] || 0, unitCost: "", lotNumber: "" };
 });
 
 export default function RawMaterialLotsPage() {
@@ -81,8 +84,8 @@ export default function RawMaterialLotsPage() {
     lotNumber: "",
     receivedQuantity: "",
     unitCost: "0",
-    vatTreatment: "standard",
-    vatRate: "18",
+    vatTreatment: "out_of_scope",
+    vatRate: "0",
     priceIncludesVat: false,
     inputVatRecoverable: false,
     vatInvoiceNumber: "",
@@ -138,7 +141,8 @@ export default function RawMaterialLotsPage() {
     setMaterialId("");
     setPurchaseReceiptLines(receiptLinesForOrder(order));
     const firstLine = order.items[0];
-    setForm((previous) => ({ ...previous, supplier, vatTreatment: firstLine?.vatTreatment || "standard", vatRate: String(firstLine?.vatRate ?? 18), priceIncludesVat: Boolean(firstLine?.priceIncludesVat), inputVatRecoverable: Boolean(firstLine?.inputVatRecoverable) }));
+    const vatApplies = firstLine?.vatTreatment === "standard" && Number(firstLine?.vatRate ?? 18) > 0;
+    setForm((previous) => ({ ...previous, supplier, ...vatSettings(vatApplies) }));
     setOpen(true);
   }, [purchaseOrderId, purchaseOrders]);
   const selectedPurchaseOrder = purchaseOrders.find((order) => order._id === purchaseOrderId);
@@ -150,6 +154,12 @@ export default function RawMaterialLotsPage() {
   const receivesByPack = materialPackSizes.length > 0 && entryMode === "pack";
   const selectedPackSize = Number(packSize || materialPackSizes[0] || 0);
   const purchaseVatRate = form.vatTreatment === "standard" ? Math.min(100, Math.max(0, Number(form.vatRate) || 18)) : 0;
+  const vatApplies = form.vatTreatment === "standard" && purchaseVatRate > 0;
+  const setPurchaseVatApplies = (applies: boolean) => setForm((previous) => ({
+    ...previous,
+    ...vatSettings(applies),
+    vatInvoiceNumber: applies ? previous.vatInvoiceNumber : "",
+  }));
   const purchaseReceiptTotals = useMemo(() => {
     const receiptLines = selectedPurchaseOrder
       ? purchaseReceiptLines.map((line) => ({ quantity: Number(line.receivedQuantity.replaceAll(",", "")) || 0, price: Number(line.unitCost.replaceAll(",", "")) || 0 }))
@@ -170,12 +180,13 @@ export default function RawMaterialLotsPage() {
   const selectPurchaseOrder = (id: string) => {
     setPurchaseOrderId(id);
     const order = purchaseOrders.find((item) => item._id === id);
-    if (!order) { setPurchaseReceiptLines([]); return; }
+    if (!order) { setPurchaseReceiptLines([]); setForm((previous) => ({ ...previous, ...vatSettings(false) })); return; }
     const supplier = typeof order.supplier === "string" ? order.supplier : order.supplier._id;
     setMaterialId("");
     setPurchaseReceiptLines(receiptLinesForOrder(order));
     const firstLine = order.items[0];
-    setForm((previous) => ({ ...previous, supplier, receivedQuantity: "", vatTreatment: firstLine?.vatTreatment || "standard", vatRate: String(firstLine?.vatRate ?? 18), priceIncludesVat: Boolean(firstLine?.priceIncludesVat), inputVatRecoverable: Boolean(firstLine?.inputVatRecoverable) }));
+    const vatApplies = firstLine?.vatTreatment === "standard" && Number(firstLine?.vatRate ?? 18) > 0;
+    setForm((previous) => ({ ...previous, supplier, receivedQuantity: "", ...vatSettings(vatApplies) }));
   };
   const setReceiptMode = (index: number, receiveByPack: boolean) => setPurchaseReceiptLines((current) => current.map((line, position) => {
     if (position !== index) return line;
@@ -211,7 +222,7 @@ export default function RawMaterialLotsPage() {
   }), [lots, query, statusFilter]);
   const create = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (form.inputVatRecoverable && purchaseVatRate > 0 && !form.vatInvoiceNumber.trim()) return setError("Enter the supplier VAT/EBM invoice number before claiming input VAT.");
+    if (form.vatTreatment === "standard" && purchaseVatRate > 0 && !form.vatInvoiceNumber.trim()) return setError("Enter the supplier VAT/EBM invoice number to record and recover input VAT.");
     if (purchaseOrderId) {
       const lines = purchaseReceiptLines.filter((line) => Number(line.receivedQuantity.replaceAll(",", "")) > 0);
       if (!form.supplier) return setError("Select the supplier that delivered this purchase order.");
@@ -219,16 +230,17 @@ export default function RawMaterialLotsPage() {
       if (lines.some((line) => Number(line.unitCost.replaceAll(",", "")) <= 0 || !Number.isFinite(Number(line.unitCost.replaceAll(",", ""))))) return setError("Enter the actual unit price for every received material.");
       if (lines.some((line) => line.conversionFactor <= 0)) return setError("Set the verified purchase-to-stock conversion on each material before receiving it.");
       if (lines.some((line) => line.receiveByPack && (!line.packSize || !Number.isInteger(Number(line.receivedQuantity.replaceAll(",", "")) / line.packSize)))) return setError("Enter a whole number of packs for each line received by pack.");
-      const confirmed = await confirm({ title: "Post purchase-order delivery", description: `Post ${lines.length} received material${lines.length === 1 ? "" : "s"} against ${selectedPurchaseOrder?.poNumber}? Each line uses its own actual unit price.`, confirmLabel: "Post delivery", tone: "warning" });
+      const confirmed = await confirm({ title: "Post purchase-order delivery", description: `Post ${lines.length} received material${lines.length === 1 ? "" : "s"} against ${selectedPurchaseOrder?.poNumber}? Entered prices are ${form.vatTreatment === "standard" ? "VAT inclusive" : "without VAT"}. Supplier due: ${purchaseReceiptTotals.payable.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF; input VAT: ${purchaseReceiptTotals.vat.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF; inventory cost: ${purchaseReceiptTotals.inventoryCost.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF.`, confirmLabel: "Post delivery", tone: "warning" });
       if (!confirmed) return;
       try {
         for (const line of lines) await api.post(`/raw-materials/${line.rawMaterial}/lots`, { ...form, purchaseOrder: purchaseOrderId, purchaseUnit: line.unit, receivedQuantity: line.receivedQuantity.replaceAll(",", ""), receivedPackQuantity: line.receiveByPack ? Number(line.receivedQuantity.replaceAll(",", "")) / line.packSize : undefined, receivedPackSize: line.receiveByPack ? line.packSize : undefined, unitCost: line.unitCost.replaceAll(",", "") || "0", lotNumber: line.lotNumber || undefined, expiresAt: form.expiresAt || undefined });
-        setOpen(false); setPurchaseOrderId(""); setPurchaseReceiptLines([]); setForm({ supplier: "", lotNumber: "", receivedQuantity: "", unitCost: "0", vatTreatment: "standard", vatRate: "18", priceIncludesVat: false, inputVatRecoverable: false, vatInvoiceNumber: "", vatInvoiceDate: new Date().toISOString().slice(0, 10), updateSupplierPrice: false, receivedAt: new Date().toISOString().slice(0, 10), expiresAt: "", status: "available", notes: "" });
+        setOpen(false); setPurchaseOrderId(""); setPurchaseReceiptLines([]); setForm({ supplier: "", lotNumber: "", receivedQuantity: "", unitCost: "0", ...vatSettings(false), vatInvoiceNumber: "", vatInvoiceDate: new Date().toISOString().slice(0, 10), updateSupplierPrice: false, receivedAt: new Date().toISOString().slice(0, 10), expiresAt: "", status: "available", notes: "" });
         await Promise.all([loadLots(), loadMaterials()]);
       } catch (err) { setError(err instanceof Error ? err.message : "Unable to post the purchase-order delivery."); }
       return;
     }
     if (!materialId) return setError("Select a raw material first.");
+    if (!(Number(form.unitCost.replaceAll(",", "")) > 0)) return setError("Enter the actual full supplier price per unit from the invoice.");
     if (purchaseToStockFactor <= 0) return setError(`Enter a verified conversion in material setup: how many ${stockUnit} are in one ${purchaseUnit}.`);
     const receivedQuantity = receivesByPack ? Number(packCount) * selectedPackSize : Number(form.receivedQuantity.replaceAll(",", ""));
     if (!Number.isFinite(receivedQuantity) || receivedQuantity <= 0) return setError(receivesByPack ? "Enter a valid number of packs." : "Enter a valid received quantity.");
@@ -238,7 +250,7 @@ export default function RawMaterialLotsPage() {
       ? `Receive ${packCount} pack(s) of ${selectedMaterial?.name || "this material"} (${receivedQuantity.toLocaleString()} ${purchaseUnit}).`
       : `Receive ${receivedQuantity.toLocaleString()} ${purchaseUnit} of ${selectedMaterial?.name || "this material"}.`;
     const conversionDescription = purchaseUnit.toLowerCase() === stockUnit.toLowerCase() ? "" : ` This posts ${stockQuantity.toLocaleString()} ${stockUnit} to production stock.`;
-    const confirmed = await confirm({ title: "Post goods receipt", description: `${confirmationDescription}${conversionDescription}`, confirmLabel: "Post receipt", tone: "warning" });
+    const confirmed = await confirm({ title: "Post goods receipt", description: `${confirmationDescription}${conversionDescription} Entered price is ${form.vatTreatment === "standard" ? "VAT inclusive" : "without VAT"}. Supplier due: ${purchaseReceiptTotals.payable.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF; input VAT: ${purchaseReceiptTotals.vat.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF; inventory cost: ${purchaseReceiptTotals.inventoryCost.toLocaleString("en-RW", { maximumFractionDigits: 2 })} RWF.`, confirmLabel: "Post receipt", tone: "warning" });
     if (!confirmed) return;
     try {
       await api.post(`/raw-materials/${materialId}/lots`, {
@@ -259,10 +271,7 @@ export default function RawMaterialLotsPage() {
         lotNumber: "",
         receivedQuantity: "",
         unitCost: "0",
-        vatTreatment: "standard",
-        vatRate: "18",
-        priceIncludesVat: false,
-        inputVatRecoverable: false,
+        ...vatSettings(false),
         vatInvoiceNumber: "",
         vatInvoiceDate: new Date().toISOString().slice(0, 10),
         updateSupplierPrice: false,
@@ -397,9 +406,9 @@ export default function RawMaterialLotsPage() {
               {purchaseOrders.map((order) => <option key={order._id} value={order._id}>{order.poNumber} · {typeof order.supplier === "string" ? "Supplier" : order.supplier.name}</option>)}
             </select>
           </label>
-          {selectedPurchaseOrder && <p className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600 md:col-span-2">{selectedPurchaseOrder.poNumber} · offer VAT settings are prefilled; confirm the treatment and prices against the supplier’s actual invoice. Enter only what arrived today.</p>}
+          {selectedPurchaseOrder && <p className="rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-600 md:col-span-2">{selectedPurchaseOrder.poNumber} · enter the delivered quantity and the full actual price from the supplier invoice. The VAT choice below applies to all lines received here.</p>}
           {selectedPurchaseOrder && <div className="hidden overflow-x-auto rounded-xl border border-slate-200 md:col-span-2 md:block">
-            <table className="min-w-[1120px] w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Material</th><th className="px-3 py-2 text-right">Ordered</th><th className="px-3 py-2">Receive as</th><th className="px-3 py-2">Received now</th><th className="px-3 py-2">Stock posted</th><th className="px-3 py-2">Actual price / unit</th><th className="px-3 py-2">Supplier lot</th></tr></thead><tbody className="divide-y divide-slate-100">{purchaseReceiptLines.map((line, index) => { const entered = Number(line.receivedQuantity.replaceAll(",", "")) || 0; const displayQuantity = line.receiveByPack && line.packSize > 0 ? entered / line.packSize : entered; const stockQuantity = Number((entered * line.conversionFactor).toFixed(3)); return <tr key={line.rawMaterial}><td className="px-3 py-2"><p className="font-bold text-slate-900">{line.name}</p><p className="text-xs text-slate-500">{line.code || "—"}</p></td><td className="px-3 py-2 text-right font-semibold">{line.orderedQuantity.toLocaleString()} {line.unit}</td><td className="px-3 py-2">{line.packSizes.length > 0 ? <select value={line.receiveByPack ? "pack" : "unit"} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => { if (position !== index) return item; const usePacks = event.target.value === "pack"; const size = item.packSize || item.packSizes[0]; const quantity = Number(item.receivedQuantity.replaceAll(",", "")) || 0; return { ...item, receiveByPack: usePacks, packSize: size, receivedQuantity: usePacks && size > 0 && quantity > 0 && !Number.isInteger(quantity / size) ? "" : item.receivedQuantity }; }))} className="h-9 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs"><option value="unit">{line.unit}</option><option value="pack">Pack</option></select> : <span className="text-xs font-semibold text-slate-700">{line.unit}</span>}{line.receiveByPack && line.packSizes.length > 1 && <select aria-label={`${line.name} pack size`} value={line.packSize} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => { if (position !== index) return item; const size = Number(event.target.value); const quantity = Number(item.receivedQuantity.replaceAll(",", "")) || 0; return { ...item, packSize: size, receivedQuantity: quantity > 0 && !Number.isInteger(quantity / size) ? "" : item.receivedQuantity }; }))} className="mt-1 h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs">{line.packSizes.map((size) => <option key={size} value={size}>{size} {line.stockUnit}</option>)}</select>}</td><td className="px-3 py-2"><div className="flex items-center gap-1"><input type="number" min="0" step={line.receiveByPack ? "1" : "any"} value={line.receiveByPack ? (displayQuantity ? String(displayQuantity) : "") : line.receivedQuantity} onChange={(event) => { const value = event.target.value; const baseQuantity = value ? Number(value) * (line.receiveByPack ? line.packSize : 1) : ""; setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, receivedQuantity: String(baseQuantity) } : item)); }} placeholder="0" className="h-9 w-24 rounded-lg border border-slate-200 px-2 text-sm" /><span className="whitespace-nowrap text-xs text-slate-500">{line.receiveByPack ? "packs" : line.unit}</span></div></td><td className="px-3 py-2 text-xs font-semibold text-slate-700">{line.conversionFactor > 0 ? `${stockQuantity.toLocaleString()} ${line.stockUnit}${line.receiveByPack && displayQuantity > 0 ? ` · ${displayQuantity} × ${line.packSize} ${line.stockUnit}` : ""}` : "Set conversion"}</td><td className="px-3 py-2"><input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder={`RWF / ${line.unit}`} className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /><span className="block text-[10px] text-slate-400">per {line.unit}</span></td><td className="px-3 py-2"><input value={line.lotNumber} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, lotNumber: event.target.value } : item))} placeholder="Optional" className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /></td></tr>; })}</tbody></table>
+            <table className="min-w-[1120px] w-full text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-3 py-2">Material</th><th className="px-3 py-2 text-right">Ordered</th><th className="px-3 py-2">Receive as</th><th className="px-3 py-2">Received now</th><th className="px-3 py-2">Stock posted</th><th className="px-3 py-2">{vatApplies ? "Full price incl. VAT / unit" : "Price without VAT / unit"}</th><th className="px-3 py-2">Supplier lot</th></tr></thead><tbody className="divide-y divide-slate-100">{purchaseReceiptLines.map((line, index) => { const entered = Number(line.receivedQuantity.replaceAll(",", "")) || 0; const displayQuantity = line.receiveByPack && line.packSize > 0 ? entered / line.packSize : entered; const stockQuantity = Number((entered * line.conversionFactor).toFixed(3)); return <tr key={line.rawMaterial}><td className="px-3 py-2"><p className="font-bold text-slate-900">{line.name}</p><p className="text-xs text-slate-500">{line.code || "—"}</p></td><td className="px-3 py-2 text-right font-semibold">{line.orderedQuantity.toLocaleString()} {line.unit}</td><td className="px-3 py-2">{line.packSizes.length > 0 ? <select value={line.receiveByPack ? "pack" : "unit"} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => { if (position !== index) return item; const usePacks = event.target.value === "pack"; const size = item.packSize || item.packSizes[0]; const quantity = Number(item.receivedQuantity.replaceAll(",", "")) || 0; return { ...item, receiveByPack: usePacks, packSize: size, receivedQuantity: usePacks && size > 0 && quantity > 0 && !Number.isInteger(quantity / size) ? "" : item.receivedQuantity }; }))} className="h-9 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs"><option value="unit">{line.unit}</option><option value="pack">Pack</option></select> : <span className="text-xs font-semibold text-slate-700">{line.unit}</span>}{line.receiveByPack && line.packSizes.length > 1 && <select aria-label={`${line.name} pack size`} value={line.packSize} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => { if (position !== index) return item; const size = Number(event.target.value); const quantity = Number(item.receivedQuantity.replaceAll(",", "")) || 0; return { ...item, packSize: size, receivedQuantity: quantity > 0 && !Number.isInteger(quantity / size) ? "" : item.receivedQuantity }; }))} className="mt-1 h-8 w-24 rounded-lg border border-slate-200 bg-white px-2 text-xs">{line.packSizes.map((size) => <option key={size} value={size}>{size} {line.stockUnit}</option>)}</select>}</td><td className="px-3 py-2"><div className="flex items-center gap-1"><input type="number" min="0" step={line.receiveByPack ? "1" : "any"} value={line.receiveByPack ? (displayQuantity ? String(displayQuantity) : "") : line.receivedQuantity} onChange={(event) => { const value = event.target.value; const baseQuantity = value ? Number(value) * (line.receiveByPack ? line.packSize : 1) : ""; setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, receivedQuantity: String(baseQuantity) } : item)); }} placeholder="0" className="h-9 w-24 rounded-lg border border-slate-200 px-2 text-sm" /><span className="whitespace-nowrap text-xs text-slate-500">{line.receiveByPack ? "packs" : line.unit}</span></div></td><td className="px-3 py-2 text-xs font-semibold text-slate-700">{line.conversionFactor > 0 ? `${stockQuantity.toLocaleString()} ${line.stockUnit}${line.receiveByPack && displayQuantity > 0 ? ` · ${displayQuantity} × ${line.packSize} ${line.stockUnit}` : ""}` : "Set conversion"}</td><td className="px-3 py-2"><input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder={`RWF / ${line.unit}`} className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /><span className="block text-[10px] text-slate-400">per {line.unit}</span></td><td className="px-3 py-2"><input value={line.lotNumber} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, lotNumber: event.target.value } : item))} placeholder="Optional" className="h-9 w-28 rounded-lg border border-slate-200 px-2 text-sm" /></td></tr>; })}</tbody></table>
           </div>}
           {selectedPurchaseOrder && <div className="space-y-3 md:hidden md:col-span-2">
             {purchaseReceiptLines.map((line, index) => {
@@ -421,34 +430,40 @@ export default function RawMaterialLotsPage() {
                 </label>
                 <p className="mt-2 text-xs font-semibold text-slate-700">Stock posted: {stockQuantity.toLocaleString()} {line.stockUnit}{line.receiveByPack && displayQuantity > 0 ? ` · ${displayQuantity} × ${line.packSize} ${line.stockUnit}` : ""}</p>
                 <div className="mt-3 grid grid-cols-2 gap-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Actual price / {line.unit}<input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder="RWF" className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-xs" /></label>
+                  <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">{vatApplies ? "Full price incl. VAT" : "Price without VAT"} / {line.unit}<input value={line.unitCost} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, unitCost: event.target.value } : item))} inputMode="decimal" placeholder="RWF" className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-xs" /></label>
                   <label className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Supplier lot<input value={line.lotNumber} onChange={(event) => setPurchaseReceiptLines((current) => current.map((item, position) => position === index ? { ...item, lotNumber: event.target.value } : item))} placeholder="Optional" className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-2 text-xs" /></label>
                 </div>
               </article>;
             })}
           </div>}
           <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 md:col-span-2 md:grid-cols-4">
-            <label className="text-xs font-bold uppercase tracking-wide text-slate-500">Supplier VAT treatment
-              <select value={form.vatTreatment} onChange={(event) => setForm({ ...form, vatTreatment: event.target.value })} className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800">
-                <option value="standard">Standard VAT · 18%</option><option value="zero_rated">Zero rated · 0%</option><option value="exempt">Exempt · 0%</option><option value="out_of_scope">Outside VAT · 0%</option>
-              </select>
-            </label>
-            <label className="text-xs font-bold uppercase tracking-wide text-slate-500">VAT rate (%)
-              <input type="number" min="0" max="100" step="0.01" disabled={form.vatTreatment !== "standard"} value={form.vatRate} onChange={(event) => setForm({ ...form, vatRate: event.target.value })} className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800 disabled:bg-slate-100" />
-            </label>
-            <label className="text-xs font-bold uppercase tracking-wide text-slate-500">VAT invoice number
-              <input value={form.vatInvoiceNumber} onChange={(event) => setForm({ ...form, vatInvoiceNumber: event.target.value })} placeholder="Supplier EBM invoice" className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800" />
-            </label>
-            <label className="text-xs font-bold uppercase tracking-wide text-slate-500">VAT invoice date
-              <input type="date" value={form.vatInvoiceDate} onChange={(event) => setForm({ ...form, vatInvoiceDate: event.target.value })} className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800" />
-            </label>
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-700 md:col-span-2"><input type="checkbox" checked={form.priceIncludesVat} onChange={(event) => setForm({ ...form, priceIncludesVat: event.target.checked })} className="h-4 w-4 accent-red-700" />Entered supplier unit prices already include VAT</label>
-            <label className="flex items-center gap-2 text-sm font-medium text-slate-700 md:col-span-2"><input type="checkbox" checked={form.inputVatRecoverable} onChange={(event) => setForm({ ...form, inputVatRecoverable: event.target.checked })} className="h-4 w-4 accent-red-700" />Claim input VAT (requires supplier VAT invoice)</label>
+            <fieldset className="md:col-span-2">
+              <legend className="text-xs font-bold uppercase tracking-wide text-slate-500">Does VAT apply to this purchase?</legend>
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                <label className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-semibold ${vatApplies ? "border-red-300 bg-red-50 text-red-800" : "border-slate-200 bg-white text-slate-600"}`}>
+                  <input type="radio" name="purchase-vat-applies" checked={vatApplies} onChange={() => setPurchaseVatApplies(true)} className="accent-red-700" />
+                  Yes · 18%
+                </label>
+                <label className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-semibold ${!vatApplies ? "border-slate-400 bg-white text-slate-900" : "border-slate-200 bg-white text-slate-600"}`}>
+                  <input type="radio" name="purchase-vat-applies" checked={!vatApplies} onChange={() => setPurchaseVatApplies(false)} className="accent-red-700" />
+                  No VAT
+                </label>
+              </div>
+              <p className="mt-1.5 text-[11px] font-medium normal-case text-slate-500">When VAT applies, enter the full price including VAT. The system records input VAT and costs the material before VAT.</p>
+            </fieldset>
+            {vatApplies && <>
+              <label className="text-xs font-bold uppercase tracking-wide text-slate-500">Supplier VAT / EBM invoice · required
+                <input required value={form.vatInvoiceNumber} onChange={(event) => setForm({ ...form, vatInvoiceNumber: event.target.value })} placeholder="Invoice number" className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800" />
+              </label>
+              <label className="text-xs font-bold uppercase tracking-wide text-slate-500">VAT invoice date
+                <input type="date" value={form.vatInvoiceDate} onChange={(event) => setForm({ ...form, vatInvoiceDate: event.target.value })} className="mt-1 block h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium normal-case text-slate-800" />
+              </label>
+            </>}
             <div className="grid grid-cols-2 gap-2 border-t border-slate-200 pt-3 text-xs md:col-span-4 md:grid-cols-4">
-              <VatPreview label="Net purchase" value={purchaseReceiptTotals.net} />
-              <VatPreview label="Input VAT" value={purchaseReceiptTotals.vat} />
-              <VatPreview label="Supplier payable" value={purchaseReceiptTotals.payable} />
-              <VatPreview label="Inventory cost" value={purchaseReceiptTotals.inventoryCost} />
+              <VatPreview label="Material value before VAT" value={purchaseReceiptTotals.net} />
+              <VatPreview label="Input VAT recorded" value={purchaseReceiptTotals.vat} />
+              <VatPreview label="Supplier amount due" value={purchaseReceiptTotals.payable} />
+              <VatPreview label="Inventory cost before VAT" value={purchaseReceiptTotals.inventoryCost} />
             </div>
           </div>
           {!selectedPurchaseOrder && <input
@@ -485,8 +500,8 @@ export default function RawMaterialLotsPage() {
             {receivesByPack && <span className="mt-1 block text-xs font-normal text-slate-500">Will receive {((Number(packCount) || 0) * selectedPackSize).toLocaleString()} {stockUnit}.</span>}
             {!receivesByPack && purchaseUnit.toLowerCase() !== stockUnit.toLowerCase() && purchaseToStockFactor > 0 && <span className="mt-1 block text-xs font-normal text-slate-500">Will post {((Number(form.receivedQuantity.replaceAll(",", "")) || 0) * purchaseToStockFactor).toLocaleString()} {stockUnit} to inventory.</span>}
           </label>}
-          {!selectedPurchaseOrder && <label className="text-sm font-semibold text-gray-700">Supplier price / unit (RWF / {purchaseUnit})
-            <input type="text" inputMode="decimal" value={form.unitCost === "0" ? "" : form.unitCost} onChange={(event) => setForm({ ...form, unitCost: event.target.value || "0" })} placeholder="Use PO / latest price" className="mt-1 block w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm" />
+          {!selectedPurchaseOrder && <label className="text-sm font-semibold text-gray-700">{vatApplies ? "Full supplier price incl. VAT" : "Supplier price without VAT"} / unit (RWF / {purchaseUnit})
+            <input required type="text" inputMode="decimal" value={form.unitCost === "0" ? "" : form.unitCost} onChange={(event) => setForm({ ...form, unitCost: event.target.value || "0" })} placeholder={vatApplies ? "Example: 11,800 incl. VAT" : "Enter invoice price"} className="mt-1 block w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm" />
           </label>}
           <select
             value={form.status}
