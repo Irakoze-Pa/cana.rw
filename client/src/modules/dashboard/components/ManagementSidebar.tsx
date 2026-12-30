@@ -604,32 +604,51 @@ export default function ManagementSidebar({
           const active = group.items.some(itemIsActive);
           return (
             <div key={group.label} className="mb-2">
-              <button
-                onClick={() =>
-                  sidebarOpen
-                    ? setOpen((current) => ({
-                        ...current,
-                        [group.label]: !expanded,
-                      }))
-                    : (() => {
-                        navigate(group.shortcutTo || group.items[0].to);
-                        onNavigate?.();
-                      })()
-                }
-                title={!sidebarOpen ? group.label : undefined}
-                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-sm font-semibold ${active ? "bg-gray-300 text-gray-900" : "text-gray-700 hover:bg-gray-300 hover:text-gray-900"}`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon size={19} />
-                  {sidebarOpen && group.label}
-                </span>
-                {sidebarOpen && (
-                  <ChevronDown
-                    size={16}
-                    className={`transition ${expanded ? "rotate-180" : ""}`}
-                  />
-                )}
-              </button>
+              {group.label === "Sales & customers" ? (
+                <div className={`flex w-full items-center rounded-xl text-sm font-semibold ${active ? "bg-gray-300 text-gray-900" : "text-gray-700 hover:bg-gray-300 hover:text-gray-900"}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigate(group.shortcutTo || group.items[0].to);
+                      onNavigate?.();
+                    }}
+                    title={!sidebarOpen ? "Open sales desk" : undefined}
+                    aria-label="Open sales desk"
+                    className={`flex min-w-0 flex-1 items-center gap-3 rounded-l-xl px-3 py-3 text-left ${itemIsActive({ label: "Sales & orders", to: "/management/sales", icon: ShoppingCart, end: true }) ? "text-red-700" : ""}`}
+                  >
+                    <Icon size={19} />
+                    {sidebarOpen && group.label}
+                  </button>
+                  {sidebarOpen && <button type="button" onClick={() => setOpen((current) => ({ ...current, [group.label]: !expanded }))} aria-label={`${expanded ? "Collapse" : "Expand"} sales navigation`} className="rounded-r-xl px-3 py-3 hover:bg-gray-200"><ChevronDown size={16} className={`transition ${expanded ? "rotate-180" : ""}`}/></button>}
+                </div>
+              ) : (
+                <button
+                  onClick={() =>
+                    sidebarOpen
+                      ? setOpen((current) => ({
+                          ...current,
+                          [group.label]: !expanded,
+                        }))
+                      : (() => {
+                          navigate(group.shortcutTo || group.items[0].to);
+                          onNavigate?.();
+                        })()
+                  }
+                  title={!sidebarOpen ? group.label : undefined}
+                  className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-sm font-semibold ${active ? "bg-gray-300 text-gray-900" : "text-gray-700 hover:bg-gray-300 hover:text-gray-900"}`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Icon size={19} />
+                    {sidebarOpen && group.label}
+                  </span>
+                  {sidebarOpen && (
+                    <ChevronDown
+                      size={16}
+                      className={`transition ${expanded ? "rotate-180" : ""}`}
+                    />
+                  )}
+                </button>
+              )}
               {sidebarOpen && expanded && (
                 <div className="ml-5 mt-1 space-y-1 border-l border-gray-200 pl-3">
                   {group.items.map((item, index) => {
