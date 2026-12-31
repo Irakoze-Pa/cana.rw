@@ -65,7 +65,7 @@ type Payment = {
   voidReason?: string;
   customer?: { _id?: string; fullName?: string };
   invoice?: { _id?: string; invoiceNumber?: string };
-  openingBalance?: { openingNumber?: string; description?: string };
+  openingBalance?: { _id?: string; openingNumber?: string; description?: string };
 };
 type TreasuryAccount = {
   _id: string;
