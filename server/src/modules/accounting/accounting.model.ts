@@ -56,6 +56,7 @@ const treasuryAccountSchema = new Schema(
     currency: { type: String, trim: true, default: "RWF" },
     openingBalance: { type: Number, min: 0, default: 0 },
     openingDate: { type: Date, default: Date.now },
+    balanceRevision: { type: Number, min: 0, default: 0 },
     status: {
       type: String,
       enum: ["active", "inactive"],
@@ -79,7 +80,7 @@ const treasuryTransactionSchema = new Schema(
     date: { type: Date, required: true, default: Date.now, index: true },
     type: {
       type: String,
-      enum: ["deposit", "withdrawal", "transfer"],
+      enum: ["deposit", "withdrawal", "transfer", "adjustment"],
       required: true,
     },
     account: {
@@ -94,6 +95,8 @@ const treasuryTransactionSchema = new Schema(
       index: true,
     },
     amount: { type: Number, required: true, min: 0.01 },
+    balanceBefore: { type: Number, min: 0 },
+    balanceAfter: { type: Number, min: 0 },
     description: { type: String, required: true, trim: true },
     reference: { type: String, trim: true, default: "" },
     status: {

@@ -367,11 +367,11 @@ export async function recordPayment(
   });
 }
 
-/** Record one customer payment split across several invoices. Each allocation
- * gets its own invoice-linked receipt while sharing cheque/payment metadata. */
+/** Record one customer payment split across invoices and opening balances.
+ * Each allocation gets its own linked receipt under one shared payment group. */
 async function recordAllocatedPayment(
   input: {
-    allocations: Array<{ invoice: string; amount: number }>;
+    allocations: Array<{ invoice?: string; openingBalance?: string; amount: number }>;
     amount: number;
     method: string;
     treasuryAccount?: string;
@@ -384,17 +384,25 @@ async function recordAllocatedPayment(
   },
   receivedBy?: string,
 ) {
+  type NormalizedAllocation = { invoice?: string; openingBalance?: string; amount: number };
   if (!Array.isArray(input.allocations) || input.allocations.length < 2)
-    throw new Error("Select at least two invoices for a split payment.");
+    throw new Error("Select at least two invoices or opening balances for a split payment.");
   const seen = new Set<string>();
-  const allocations = input.allocations.map((item) => {
-    if (!mongoose.Types.ObjectId.isValid(item.invoice) || seen.has(item.invoice))
-      throw new Error("Choose each invoice only once.");
-    seen.add(item.invoice);
+  const allocations: NormalizedAllocation[] = input.allocations.map((item): NormalizedAllocation => {
+    const invoiceId = String(item.invoice || "");
+    const openingBalanceId = String(item.openingBalance || "");
+    if (Boolean(invoiceId) === Boolean(openingBalanceId))
+      throw new Error("Each allocation must target exactly one invoice or opening balance.");
+    const receivableId = invoiceId || openingBalanceId;
+    if (!mongoose.Types.ObjectId.isValid(receivableId))
+      throw new Error("Choose a valid invoice or opening balance for every allocation.");
+    const key = `${invoiceId ? "invoice" : "opening"}:${receivableId}`;
+    if (seen.has(key)) throw new Error("Choose each invoice or opening balance only once.");
+    seen.add(key);
     const amount = Number(Number(item.amount).toFixed(2));
     if (!Number.isFinite(amount) || amount <= 0)
-      throw new Error("Every invoice allocation must be greater than zero.");
-    return { invoice: item.invoice, amount };
+      throw new Error("Every allocation must be greater than zero.");
+    return { ...(invoiceId ? { invoice: invoiceId } : { openingBalance: openingBalanceId }), amount };
   });
   const amount = Number(Number(input.amount).toFixed(2));
   const allocatedTotal = Number(allocations.reduce((sum, item) => sum + item.amount, 0).toFixed(2));
@@ -409,27 +417,42 @@ async function recordAllocatedPayment(
     throw new Error("Enter a valid payment date.");
 
   return mongoose.connection.transaction(async (session) => {
-    const invoices = await Invoice.find({ _id: { $in: allocations.map((item) => item.invoice) } }).session(session);
-    if (invoices.length !== allocations.length) throw new Error("One or more selected invoices could not be found.");
-    const customerId = String(invoices[0].customer);
-    if (invoices.some((invoice) => String(invoice.customer) !== customerId))
+    const invoiceIds = allocations.flatMap((item) => item.invoice ? [item.invoice] : []);
+    const openingBalanceIds = allocations.flatMap((item) => item.openingBalance ? [item.openingBalance] : []);
+    const [invoices, openingBalances] = await Promise.all([
+      invoiceIds.length ? Invoice.find({ _id: { $in: invoiceIds } }).session(session) : Promise.resolve([]),
+      openingBalanceIds.length ? CustomerOpeningBalance.find({ _id: { $in: openingBalanceIds } }).session(session) : Promise.resolve([]),
+    ]);
+    if (invoices.length !== invoiceIds.length || openingBalances.length !== openingBalanceIds.length)
+      throw new Error("One or more selected invoices or opening balances could not be found.");
+    const invoiceById = new Map(invoices.map((invoice) => [String(invoice._id), invoice]));
+    const openingById = new Map(openingBalances.map((opening) => [String(opening._id), opening]));
+    const targets = allocations.map((allocation) => ({
+      allocation,
+      invoice: allocation.invoice ? invoiceById.get(allocation.invoice) : undefined,
+      openingBalance: allocation.openingBalance ? openingById.get(allocation.openingBalance) : undefined,
+    }));
+    const customerId = String(targets[0].invoice?.customer || targets[0].openingBalance?.customer || "");
+    if (targets.some(({ invoice, openingBalance }) => String(invoice?.customer || openingBalance?.customer || "") !== customerId))
       throw new Error("A single payment can only be allocated to one customer.");
-    if (invoices.some((invoice) => invoice.status === "void")) throw new Error("Void invoices cannot receive payment.");
+    if (targets.some(({ invoice, openingBalance }) => (invoice || openingBalance)?.status === "void"))
+      throw new Error("Void invoices or opening balances cannot receive payment.");
     const now = new Date();
     const chequeStatus = input.method === "bank_cheque"
       ? (new Date(input.chequeDate!).getTime() <= now.getTime() ? "due" : "received")
       : "cleared";
     const allocationGroup = new mongoose.Types.ObjectId().toString();
     const records = [];
-    for (const allocation of allocations) {
-      const invoice = invoices.find((item) => String(item._id) === allocation.invoice)!;
-      const pending = await Payment.aggregate([{ $match: { invoice: invoice._id, method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] }, status: { $ne: "void" } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session);
-      const availableBalance = Number(invoice.balance || 0) - Number(pending[0]?.total || 0);
+    for (const { allocation, invoice, openingBalance } of targets) {
+      const receivable = invoice || openingBalance!;
+      const pending = await Payment.aggregate([{ $match: { ...(invoice ? { invoice: invoice._id } : { openingBalance: openingBalance!._id }), method: "bank_cheque", chequeStatus: { $in: ["received", "due", "deposited"] }, status: { $ne: "void" } } }, { $group: { _id: null, total: { $sum: "$amount" } } }]).session(session);
+      const availableBalance = Number(receivable.balance || 0) - Number(pending[0]?.total || 0);
       if (allocation.amount > availableBalance + 0.0001)
-        throw new Error(`${invoice.invoiceNumber} has only ${availableBalance.toLocaleString("en-RW")} RWF available for allocation.`);
+        throw new Error(`${invoice?.invoiceNumber || openingBalance?.openingNumber || "This balance"} has only ${availableBalance.toLocaleString("en-RW")} RWF available for allocation.`);
       const [payment] = await Payment.create([{
-        receiptNumber: await nextReceiptNumber(session), allocationGroup, invoice: invoice._id,
-        customer: invoice.customer, amount: allocation.amount, method: input.method,
+        receiptNumber: await nextReceiptNumber(session), allocationGroup,
+        ...(invoice ? { invoice: invoice._id } : { openingBalance: openingBalance!._id }),
+        customer: receivable.customer, amount: allocation.amount, method: input.method,
         ...(input.treasuryAccount ? { treasuryAccount: input.treasuryAccount } : {}),
         reference: input.reference || "", chequeNumber: input.chequeNumber || "",
         bankName: input.bankName || "", chequeDate: input.method === "bank_cheque" ? new Date(input.chequeDate!) : undefined,
@@ -440,10 +463,17 @@ async function recordAllocatedPayment(
         ...(receivedBy && mongoose.Types.ObjectId.isValid(receivedBy) ? { receivedBy } : {}),
       }], { session });
       if (input.method !== "bank_cheque") {
-        invoice.amountPaid = Number((invoice.amountPaid + allocation.amount).toFixed(2));
-        invoice.balance = Number((invoice.total - invoice.amountPaid - Number(invoice.writtenOffAmount || 0)).toFixed(2));
-        invoice.status = invoice.balance <= 0 ? Number(invoice.writtenOffAmount || 0) > 0 ? "written_off" : "paid" : "partially_paid";
-        await invoice.save({ session });
+        if (invoice) {
+          invoice.amountPaid = Number((invoice.amountPaid + allocation.amount).toFixed(2));
+          invoice.balance = Number((invoice.total - invoice.amountPaid - Number(invoice.writtenOffAmount || 0)).toFixed(2));
+          invoice.status = invoice.balance <= 0 ? Number(invoice.writtenOffAmount || 0) > 0 ? "written_off" : "paid" : "partially_paid";
+          await invoice.save({ session });
+        } else {
+          openingBalance!.amountPaid = Number((openingBalance!.amountPaid + allocation.amount).toFixed(2));
+          openingBalance!.balance = Number((openingBalance!.amount - openingBalance!.amountPaid).toFixed(2));
+          openingBalance!.status = openingBalance!.balance <= 0 ? "paid" : "partially_paid";
+          await openingBalance!.save({ session });
+        }
       }
       records.push(payment);
     }

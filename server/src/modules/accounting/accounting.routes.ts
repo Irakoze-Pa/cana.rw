@@ -1,4 +1,6 @@
 import { Router } from "express";
+import mongoose from "mongoose";
+import { AppError } from "../../core/http";
 import {
   authorizeRoles,
   protect,
@@ -556,6 +558,78 @@ router.patch(
         accountRecord.notes = String(req.body.notes).trim();
       await accountRecord.save();
       res.json({ data: accountRecord });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
+
+router.post(
+  "/treasury-accounts/:id/adjust-balance",
+  authorizeRoles("admin"),
+  async (req: AuthRequest, res, next) => {
+    try {
+      const actualBalanceInput = Number(req.body?.actualBalance);
+      const expectedBalanceInput = Number(req.body?.expectedBalance);
+      const reason = String(req.body?.reason || "").trim();
+      if (!Number.isFinite(actualBalanceInput) || actualBalanceInput < 0)
+        throw new AppError(400, "TREASURY_BALANCE_INVALID", "Enter a valid actual balance of zero or more.");
+      if (!Number.isFinite(expectedBalanceInput) || expectedBalanceInput < 0)
+        throw new AppError(400, "TREASURY_BALANCE_STALE", "Refresh the account balance and try again.");
+      if (reason.length < 5)
+        throw new AppError(400, "TREASURY_ADJUSTMENT_REASON_REQUIRED", "Enter a reason with at least five characters.");
+
+      const actualBalance = Number(actualBalanceInput.toFixed(2));
+      const expectedBalance = Number(expectedBalanceInput.toFixed(2));
+      const session = await mongoose.startSession();
+      try {
+        const adjustment = await session.withTransaction(async () => {
+          const account = await TreasuryAccount.findById(req.params.id).session(session);
+          if (!account || account.status !== "active")
+            throw new AppError(404, "TREASURY_ACCOUNT_NOT_FOUND", "Select an active treasury account.");
+
+          const workspace = await treasuryWorkspace();
+          const balanceBefore = Number(
+            (workspace.accounts.find((item: any) => String(item._id) === String(account._id))?.balance || 0).toFixed(2),
+          );
+          if (Math.abs(balanceBefore - expectedBalance) > 0.01)
+            throw new AppError(409, "TREASURY_BALANCE_CHANGED", "This account changed after you opened the adjustment. Refresh and enter the actual balance again.");
+
+          const difference = Number((actualBalance - balanceBefore).toFixed(2));
+          if (Math.abs(difference) < 0.01) {
+            return { transaction: null, balanceBefore, balanceAfter: balanceBefore, difference: 0 };
+          }
+
+          account.balanceRevision = Number(account.balanceRevision || 0) + 1;
+          await account.save({ session });
+          const transactionNumber = await allocateDocumentNumber(
+            "TRX",
+            TreasuryTransaction,
+            "transactionNumber",
+            { width: 8, session },
+          );
+          const [transaction] = await TreasuryTransaction.create(
+            [{
+            transactionNumber,
+            date: new Date(),
+            type: "adjustment",
+            account: account._id,
+            amount: Math.abs(difference),
+            balanceBefore,
+            balanceAfter: actualBalance,
+            description: `Balance adjustment · ${reason}`,
+            reference: "Treasury reconciliation",
+            createdBy: req.user?.id,
+            }],
+            { session },
+          );
+          return { transaction, balanceBefore, balanceAfter: actualBalance, difference };
+        });
+        if (!adjustment) throw new Error("Balance adjustment could not be recorded.");
+        res.status(adjustment.difference === 0 ? 200 : 201).json({ data: adjustment });
+      } finally {
+        await session.endSession();
+      }
     } catch (error) {
       next(error);
     }

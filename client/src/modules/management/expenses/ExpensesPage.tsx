@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Banknote, CheckCircle2, Plus, Printer, RefreshCw, WalletCards, XCircle } from "lucide-react";
 import api from "@/services/api";
 import { printCanaDocument } from "@/modules/management/utils/printCanaDocument";
@@ -96,6 +96,9 @@ export default function ExpensesPage() {
   const [error, setError] = useState("");
   const [form, setForm] = useState(emptyExpenseForm);
   const [lines, setLines] = useState([emptyExpenseLine()]);
+  const [saving, setSaving] = useState(false);
+  const submitLock = useRef(false);
+  const pendingSubmission = useRef<{ key: string; signature: string } | null>(null);
   const [financeSummary, setFinanceSummary] = useState<FinanceSummary | null>(null);
   const [financeLoading, setFinanceLoading] = useState(true);
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0);
@@ -146,8 +149,33 @@ export default function ExpensesPage() {
   const financeCosts = (financeSummary?.expenseBreakdown || []).filter((item) => item.group === "Finance costs").reduce((sum, item) => sum + item.amount, 0);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitLock.current) return;
+    submitLock.current = true;
+    setSaving(true);
+    setError("");
     try {
-      await api.post("/expenses/batch", { ...form, lines: lines.map((line) => ({ ...line, amount: Number(line.amount) })) });
+      const expenseTotal = lines.reduce((sum, line) => sum + Number(line.amount || 0), 0);
+      const accepted = await confirm({
+        title: "Record expense",
+        description: `Record ${lines.length} expense ${lines.length === 1 ? "line" : "lines"} totaling ${money(expenseTotal)} RWF for ${form.payee.trim() || "the listed payee"}?`,
+        confirmLabel: "Record expense",
+        tone: "warning",
+      });
+      if (!accepted) return;
+      const payload = {
+        ...form,
+        lines: lines.map((line) => ({ ...line, amount: Number(line.amount) })),
+      };
+      const signature = JSON.stringify(payload);
+      const pending = pendingSubmission.current;
+      const submissionKey = pending?.signature === signature
+        ? pending.key
+        : typeof crypto !== "undefined" && "randomUUID" in crypto
+          ? crypto.randomUUID()
+          : `expense-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      pendingSubmission.current = { key: submissionKey, signature };
+      await api.post("/expenses/batch", { ...payload, submissionKey });
+      pendingSubmission.current = null;
       setOpen(false);
       setForm(emptyExpenseForm());
       setLines([emptyExpenseLine()]);
@@ -158,6 +186,9 @@ export default function ExpensesPage() {
       setError(
         cause instanceof Error ? cause.message : "Could not record expense.",
       );
+    } finally {
+      submitLock.current = false;
+      setSaving(false);
     }
   };
   const updateCheque = async (item: Expense, status: "deposited" | "cleared" | "bounced" | "cancelled") => {
@@ -276,6 +307,7 @@ export default function ExpensesPage() {
           <button
             onClick={() => {
               setError("");
+              pendingSubmission.current = null;
               setForm(emptyExpenseForm());
               setLines([emptyExpenseLine()]);
               setOpen(true);
@@ -424,7 +456,8 @@ export default function ExpensesPage() {
               Record expense
             </h2>
             <p className="mt-1 text-xs leading-5 text-slate-500">Use this register for operating costs. Supplier purchases, payroll, taxes, and production materials are tracked in their own workflows.</p>
-            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            {error && <p className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{error}</p>}
+            <fieldset disabled={saving} className="mt-5 grid min-w-0 gap-4 border-0 p-0 sm:grid-cols-2">
               <label className="text-sm font-bold">
                 Date
                 <input
@@ -534,17 +567,18 @@ export default function ExpensesPage() {
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 sm:col-span-2">The expense is recorded immediately, but the bank balance is reduced only after the cheque is marked cleared.</div>
                 </>
               )}
-            </div>
+            </fieldset>
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setOpen(false)}
-                className="rounded-xl border px-4 py-2.5 font-bold"
+                className="rounded-xl border px-4 py-2.5 font-bold disabled:opacity-50"
               >
                 Cancel
               </button>
-              <button className="rounded-xl bg-slate-900 px-4 py-2.5 font-bold text-white">
-                Save expense
+              <button disabled={saving} className="rounded-xl bg-slate-900 px-4 py-2.5 font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+                {saving ? "Recording…" : "Record expense"}
               </button>
             </div>
           </form>

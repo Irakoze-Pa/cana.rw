@@ -255,25 +255,39 @@ export default function BillingPage() {
     .filter((payment) => payment.invoice?._id === invoiceId && payment.method === "bank_cheque" && ["received", "due", "deposited"].includes(payment.chequeStatus || "") && payment.status !== "void")
     .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
   const availableForInvoice = (invoice: Invoice) => Math.max(0, Number(invoice.balance || 0) - pendingChequeForInvoice(invoice._id));
+  const pendingChequeForOpening = (openingBalanceId: string) => payments
+    .filter((payment) => payment.openingBalance?._id === openingBalanceId && payment.method === "bank_cheque" && ["received", "due", "deposited"].includes(payment.chequeStatus || "") && payment.status !== "void")
+    .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+  const availableForOpening = (opening: OpeningBalance) => Math.max(0, Number(opening.balance || 0) - pendingChequeForOpening(opening._id));
   const receivePayment = async (event: React.FormEvent) => {
     event.preventDefault();
     if (saving) return;
     if (splitPayment) {
-      const allocations = Object.entries(splitAllocations).filter(([, amount]) => Number(amount) > 0).map(([invoice, amount]) => ({ invoice, amount: Number(amount) }));
+      const allocations = Object.entries(splitAllocations).filter(([, amount]) => Number(amount) > 0).map(([key, amount]) => {
+        const [kind, id] = key.split(":");
+        return kind === "invoice" ? { invoice: id, amount: Number(amount) } : { openingBalance: id, amount: Number(amount) };
+      });
       const total = Number(Number(paymentForm.amount || 0).toFixed(2));
       const allocatedTotal = Number(allocations.reduce((sum, allocation) => sum + allocation.amount, 0).toFixed(2));
-      if (allocations.length < 2) { setError("Select at least two invoices and enter an allocation for each."); return; }
+      if (allocations.length < 2) { setError("Select at least two invoices or opening balances and enter an allocation for each."); return; }
       if (!Number.isFinite(total) || total <= 0) { setError("Enter the full amount received."); return; }
-      if (Math.abs(allocatedTotal - total) > 0.001) { setError(`Invoice allocations must equal the payment total. Allocated ${money(allocatedTotal)} RWF of ${money(total)} RWF.`); return; }
-      if (allocations.some((allocation) => { const invoice = invoices.find((item) => item._id === allocation.invoice); return !invoice || allocation.amount > availableForInvoice(invoice) + 0.0001; })) { setError("An allocation exceeds the invoice balance available after pending cheques."); return; }
+      if (Math.abs(allocatedTotal - total) > 0.001) { setError(`Allocations must equal the payment total. Allocated ${money(allocatedTotal)} RWF of ${money(total)} RWF.`); return; }
+      if (allocations.some((allocation) => {
+        if ("invoice" in allocation) {
+          const invoice = invoices.find((item) => item._id === allocation.invoice);
+          return !invoice || allocation.amount > availableForInvoice(invoice) + 0.0001;
+        }
+        const opening = openingBalances.find((item) => item._id === allocation.openingBalance);
+        return !opening || allocation.amount > availableForOpening(opening) + 0.0001;
+      })) { setError("An allocation exceeds the available balance after pending cheques."); return; }
       const isCheque = paymentForm.method === "bank_cheque";
-      if (!(await confirm({ title: isCheque ? "Confirm cheque allocation" : "Confirm payment allocation", description: isCheque ? `Register cheque ${paymentForm.chequeNumber} for ${money(total)} RWF across ${allocations.length} invoices? Balances will reduce after clearance.` : `Apply ${money(total)} RWF across ${allocations.length} invoices? The allocated invoice balances will update now.`, confirmLabel: isCheque ? "Register cheque" : "Record payment", tone: "warning" }))) return;
+      if (!(await confirm({ title: isCheque ? "Confirm cheque allocation" : "Confirm payment allocation", description: isCheque ? `Register cheque ${paymentForm.chequeNumber} for ${money(total)} RWF across ${allocations.length} customer balances? Balances will reduce after clearance.` : `Apply ${money(total)} RWF across ${allocations.length} customer balances? The allocated invoice and opening balances will update now.`, confirmLabel: isCheque ? "Register cheque" : "Record payment", tone: "warning" }))) return;
       setSaving(true); setError("");
       try {
         await api.post("/billing/payments", { ...paymentForm, amount: total, allocations });
         setPaymentOpen(false); setSplitPayment(false); setSplitCustomer(""); setSplitAllocations({});
         setPaymentForm({ invoice: "", openingBalance: "", amount: "", method: paymentForm.method, treasuryAccount: "", reference: "", notes: "", chequeNumber: "", bankName: "", chequeDate: new Date().toISOString().slice(0, 10) });
-        await load(); toast(isCheque ? "Cheque allocated across invoices, pending clearance." : "Payment allocated across invoices and receipts recorded.", "success");
+        await load(); toast(isCheque ? "Cheque allocated across customer balances, pending clearance." : "Payment allocated across invoices and opening balance.", "success");
       } catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to record allocated payment."); }
       finally { setSaving(false); }
       return;
@@ -950,7 +964,14 @@ export default function BillingPage() {
     selectedPaymentInvoice?.invoiceNumber ||
     selectedPaymentOpening?.openingNumber ||
     "";
-  const splitCandidates = invoices.filter((invoice) => invoice.customer?._id === splitCustomer && invoice.status !== "void" && availableForInvoice(invoice) > 0);
+  const splitCandidates = [
+    ...invoices
+      .filter((invoice) => invoice.customer?._id === splitCustomer && invoice.status !== "void" && availableForInvoice(invoice) > 0)
+      .map((invoice) => ({ key: `invoice:${invoice._id}`, kind: "Invoice" as const, reference: invoice.invoiceNumber, available: availableForInvoice(invoice), pendingCheque: pendingChequeForInvoice(invoice._id) })),
+    ...openingBalances
+      .filter((opening) => opening.customer?._id === splitCustomer && opening.status !== "void" && availableForOpening(opening) > 0)
+      .map((opening) => ({ key: `opening:${opening._id}`, kind: "Opening balance" as const, reference: opening.openingNumber, available: availableForOpening(opening), pendingCheque: pendingChequeForOpening(opening._id) })),
+  ];
   const splitAllocatedTotal = Number(Object.values(splitAllocations).reduce((sum, amount) => sum + Number(amount || 0), 0).toFixed(2));
   const splitPaymentTotal = Number(Number(paymentForm.amount || 0).toFixed(2));
   const splitDifference = Number((splitPaymentTotal - splitAllocatedTotal).toFixed(2));
@@ -1846,7 +1867,7 @@ export default function BillingPage() {
                   <h2 className="mt-1 text-xl font-extrabold text-slate-950">
                     Record payment
                   </h2>
-                  <p className="mt-1 text-sm text-slate-500">Apply received funds to customer invoices or an opening balance.</p>
+                  <p className="mt-1 text-sm text-slate-500">Apply a customer receipt to one balance or split it across invoices and opening balances.</p>
                 </div>
                 <button
                   type="button"
@@ -1858,10 +1879,10 @@ export default function BillingPage() {
               </div>
               {error && <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-800">{error}</p>}
               <div className="grid gap-3 p-4 sm:grid-cols-2">
-                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm sm:col-span-2"><input className="mt-0.5" type="checkbox" checked={splitPayment} onChange={(event) => { setSplitPayment(event.target.checked); setSplitCustomer(""); setError(""); setPaymentForm({ ...paymentForm, invoice: "", openingBalance: "", amount: "" }); setSplitAllocations({}); }} /><span><b>Allocate one payment across invoices</b><small className="mt-0.5 block font-normal text-slate-500">Enter the payment total, choose one customer, and set the amount applied to each invoice. Cheques stay pending until cleared.</small></span></label>
+                <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm sm:col-span-2"><input className="mt-0.5" type="checkbox" checked={splitPayment} onChange={(event) => { setSplitPayment(event.target.checked); setSplitCustomer(""); setError(""); setPaymentForm({ ...paymentForm, invoice: "", openingBalance: "", amount: "" }); setSplitAllocations({}); }} /><span><b>Split one payment across customer balances</b><small className="mt-0.5 block font-normal text-slate-500">Allocate one receipt to multiple invoices and opening balances for the same customer. Cheques stay pending until cleared.</small></span></label>
                 {splitPayment ? <>
                   <label className="text-xs font-bold text-slate-600 sm:col-span-2">Customer<select value={splitCustomer} onChange={(event) => { setSplitCustomer(event.target.value); setSplitAllocations({}); }} className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal"><option value="">Select customer</option>{customers.map((customer) => <option key={customer._id} value={customer._id}>{customer.businessName || customer.fullName}</option>)}</select></label>
-                  <div className="space-y-2 sm:col-span-2">{splitCustomer && <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Outstanding invoices · select and allocate</p>}{splitCandidates.map((invoice) => { const available = availableForInvoice(invoice); const pendingCheque = pendingChequeForInvoice(invoice._id); return <label key={invoice._id} className="grid grid-cols-[auto_1fr_130px] items-center gap-2 rounded-xl border border-slate-200 p-3 text-sm"><input type="checkbox" checked={invoice._id in splitAllocations} onChange={(event) => setSplitAllocations((current) => { const next = { ...current }; if (event.target.checked) next[invoice._id] = String(available); else delete next[invoice._id]; return next; })} /><span><b>{invoice.invoiceNumber}</b><small className="block text-slate-500">Available {money(available)} RWF{pendingCheque > 0 ? ` · ${money(pendingCheque)} pending cheque` : ""}</small></span><input aria-label={`Amount for ${invoice.invoiceNumber}`} type="number" min="0.01" step="0.01" max={available} disabled={!(invoice._id in splitAllocations)} value={splitAllocations[invoice._id] || ""} onChange={(event) => setSplitAllocations((current) => ({ ...current, [invoice._id]: event.target.value }))} className="w-full rounded-lg border px-2 py-2 text-right disabled:bg-slate-100" /></label>; })}{splitCustomer && !splitCandidates.length && <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">This customer has no invoice balance available for this payment.</p>}</div>
+                  <div className="space-y-2 sm:col-span-2">{splitCustomer && <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Outstanding invoices and opening balances · allocate amounts</p>}{splitCandidates.map((candidate) => <label key={candidate.key} className="grid grid-cols-[auto_1fr_130px] items-center gap-2 rounded-xl border border-slate-200 p-3 text-sm"><input type="checkbox" checked={candidate.key in splitAllocations} onChange={(event) => setSplitAllocations((current) => { const next = { ...current }; if (event.target.checked) next[candidate.key] = String(candidate.available); else delete next[candidate.key]; return next; })} /><span><small className="block text-[10px] font-bold uppercase tracking-wide text-slate-500">{candidate.kind}</small><b>{candidate.reference}</b><small className="block text-slate-500">Available {money(candidate.available)} RWF{candidate.pendingCheque > 0 ? ` · ${money(candidate.pendingCheque)} pending cheque` : ""}</small></span><input aria-label={`Amount for ${candidate.reference}`} type="number" min="0.01" step="0.01" max={candidate.available} disabled={!(candidate.key in splitAllocations)} value={splitAllocations[candidate.key] || ""} onChange={(event) => setSplitAllocations((current) => ({ ...current, [candidate.key]: event.target.value }))} className="w-full rounded-lg border px-2 py-2 text-right disabled:bg-slate-100" /></label>)}{splitCustomer && !splitCandidates.length && <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-500">This customer has no invoice or opening balance available for this payment.</p>}</div>
                   <label className="text-xs font-bold text-slate-600 sm:col-span-2">Full payment received (RWF)<input required type="number" min="0.01" step="0.01" value={paymentForm.amount} onChange={(event) => setPaymentForm({ ...paymentForm, amount: event.target.value })} placeholder="For example: 2,000,000" className="mt-1 w-full rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-normal" /></label>
                   <div className="grid gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm sm:col-span-2 sm:grid-cols-3"><p>Payment: <b>{money(splitPaymentTotal)} RWF</b></p><p>Allocated: <b>{money(splitAllocatedTotal)} RWF</b></p><p className={splitDifference === 0 ? "text-emerald-700" : "text-amber-700"}>{splitDifference === 0 ? "Balanced" : splitDifference > 0 ? `Unallocated ${money(splitDifference)} RWF` : `Over by ${money(Math.abs(splitDifference))} RWF`}</p></div>
                 </> : <>
@@ -2065,7 +2086,7 @@ export default function BillingPage() {
                       />
                     </label>
                     <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900">
-                      All linked invoice balances remain outstanding until Finance confirms this cheque has cleared.
+                      All linked customer balances remain outstanding until Finance confirms this cheque has cleared.
                     </p>
                   </>
                 )}
@@ -2163,7 +2184,7 @@ export default function BillingPage() {
                     {payment.invoice?.invoiceNumber ||
                       payment.openingBalance?.openingNumber ||
                       "Opening balance"}
-                    {payment.allocationGroup && (() => { const allocations = payments.filter((item) => item.allocationGroup === payment.allocationGroup); return ` · grouped payment ${allocations.length} invoices · ${money(allocations.reduce((sum, item) => sum + Number(item.amount || 0), 0))} RWF total`; })()}
+                    {payment.allocationGroup && (() => { const allocations = payments.filter((item) => item.allocationGroup === payment.allocationGroup); return ` · grouped payment ${allocations.length} balances · ${money(allocations.reduce((sum, item) => sum + Number(item.amount || 0), 0))} RWF total`; })()}
                   </p>
                 </div>
                 <span className="text-[10px] text-slate-500">

@@ -124,6 +124,7 @@ export const accounts: Account[] = [
     group: "Equity",
   },
   { code: "3010", name: "Opening balance adjustment", type: "equity", group: "Equity" },
+  { code: "3020", name: "Treasury reconciliation adjustment", type: "equity", group: "Equity" },
   {
     code: "4000",
     name: "Sales revenue",
@@ -327,11 +328,12 @@ export async function treasuryWorkspace(from?: string, to?: string) {
     const movement = (transactions as any[])
       .filter((item) => item.status !== "void" && onOrAfterOpening(item.date))
       .reduce((sum, item) => {
-        if (String(item.account?._id || item.account) === accountId)
-          sum +=
-            item.type === "deposit"
-              ? Number(item.amount)
-              : -Number(item.amount);
+        if (String(item.account?._id || item.account) === accountId) {
+          const adjustmentIncrease = item.type === "adjustment" && Number(item.balanceAfter) >= Number(item.balanceBefore);
+          sum += item.type === "deposit" || adjustmentIncrease
+            ? Number(item.amount)
+            : -Number(item.amount);
+        }
         if (
           item.type === "transfer" &&
           String(item.destinationAccount?._id || item.destinationAccount) ===
@@ -657,6 +659,27 @@ export async function buildLedger(): Promise<LedgerEntry[]> {
           ],
         ),
       );
+    if (transaction.type === "adjustment") {
+      const increase = Number(transaction.balanceAfter || 0) >= Number(transaction.balanceBefore || 0);
+      entries.push(
+        entry(
+          transaction._id,
+          transaction.date,
+          "Treasury reconciliation adjustment",
+          transaction.transactionNumber,
+          transaction.description,
+          increase
+            ? [
+                line(sourceCode, value, 0, sourceName),
+                line("3020", 0, value, transaction.reference || "Treasury reconciliation"),
+              ]
+            : [
+                line("3020", value, 0, transaction.reference || "Treasury reconciliation"),
+                line(sourceCode, 0, value, sourceName),
+              ],
+        ),
+      );
+    }
     if (transaction.type === "transfer") {
       const destinationName =
         transaction.destinationAccount?.name || "Destination account";

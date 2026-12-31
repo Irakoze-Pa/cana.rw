@@ -5,6 +5,7 @@ import { treasuryWorkspace } from "../accounting/accounting.service";
 import Expense from "./expense.model";
 import { authorizeArea, protect } from "../../middleware/auth.middleware";
 import { allocateDocumentNumber, allocateDocumentNumbers } from "../../utils/documentSequence";
+import { AppError } from "../../core/http";
 
 const router = Router();
 router.use(protect, authorizeArea("finance"));
@@ -36,20 +37,67 @@ router.get("/", async (_req, res, next) => {
 });
 
 router.post("/batch", async (req, res, next) => {
+  const submissionKey = String(req.body?.submissionKey || "").trim();
+  const findSubmittedExpenses = () => Expense.find({ submissionKey }).sort({ submissionLineIndex: 1, expenseNumber: 1 }).lean();
+  let session: mongoose.ClientSession | undefined;
   try {
     const data = req.body || {}; const lines = Array.isArray(data.lines) ? data.lines : [];
-    if (!lines.length) throw new Error("Add at least one expense line.");
-    if (!data.method) throw new Error("Select a payment method.");
-    if (data.method === "bank_cheque" && (!String(data.chequeNumber || "").trim() || !String(data.bankName || "").trim() || !data.chequeDate)) throw new Error("Cheque number, bank name and maturity date are required for a bank cheque.");
-    if (data.method === "bank_cheque" && !Number.isFinite(new Date(data.chequeDate).getTime())) throw new Error("Enter a valid cheque maturity date.");
+    if (submissionKey.length < 12 || submissionKey.length > 100) throw new AppError(400, "EXPENSE_SUBMISSION_KEY_INVALID", "Refresh the form and submit the expense again.");
+    const existing = await findSubmittedExpenses();
+    if (existing.length) return res.status(200).json({ data: existing, duplicate: true });
+    if (!lines.length) throw new AppError(400, "EXPENSE_LINES_REQUIRED", "Add at least one expense line.");
+    if (!data.method) throw new AppError(400, "EXPENSE_METHOD_REQUIRED", "Select a payment method.");
+    if (data.method === "bank_cheque" && (!String(data.chequeNumber || "").trim() || !String(data.bankName || "").trim() || !data.chequeDate)) throw new AppError(400, "EXPENSE_CHEQUE_DETAILS_REQUIRED", "Cheque number, bank name and maturity date are required for a bank cheque.");
+    if (data.method === "bank_cheque" && !Number.isFinite(new Date(data.chequeDate).getTime())) throw new AppError(400, "EXPENSE_CHEQUE_DATE_INVALID", "Enter a valid cheque maturity date.");
     const invalid = lines.find((line: any) => !line.category || !String(line.description || "").trim() || !Number.isFinite(Number(line.amount)) || Number(line.amount) <= 0);
-    if (invalid) throw new Error("Each expense line needs a category, reason, and amount greater than zero.");
+    if (invalid) throw new AppError(400, "EXPENSE_LINE_INVALID", "Each expense line needs a category, reason, and amount greater than zero.");
     await validateFundingAccount(data, lines.reduce((sum: number, line: any) => sum + Number(line.amount), 0));
-    const expenseNumbers = await allocateDocumentNumbers("EXP", Expense, "expenseNumber", { width: 5, count: lines.length });
     const isCheque = data.method === "bank_cheque"; const now = new Date(); const chequeStatus = isCheque ? (new Date(data.chequeDate).getTime() <= now.getTime() ? "due" : "issued") : "cleared";
-    const expenses = await Expense.create(lines.map((line: any, index: number) => ({ date: data.date, payee: data.payee || "", method: data.method, ...(data.treasuryAccount ? { treasuryAccount: data.treasuryAccount } : {}), reference: data.reference || "", chequeNumber: data.chequeNumber || "", bankName: data.bankName || "", chequeDate: isCheque ? new Date(data.chequeDate) : undefined, chequeStatus, issuedAt: isCheque ? now : undefined, clearedAt: isCheque ? undefined : now, statusHistory: [{ status: chequeStatus, at: now, note: isCheque ? "Expense cheque issued" : "Expense paid" }], notes: data.notes || "", category: line.category, description: String(line.description).trim(), amount: Number(line.amount), expenseNumber: expenseNumbers[index] })));
-    res.status(201).json({ data: expenses });
+    session = await mongoose.startSession();
+    let expenses: any[] = [];
+    let duplicate = false;
+    try {
+      await session.withTransaction(async () => {
+        const alreadySubmitted = await Expense.find({ submissionKey }).sort({ submissionLineIndex: 1 }).session(session!).lean();
+        if (alreadySubmitted.length) {
+          expenses = alreadySubmitted;
+          duplicate = true;
+          return;
+        }
+        const expenseNumbers = await allocateDocumentNumbers("EXP", Expense, "expenseNumber", { width: 5, count: lines.length, session });
+        const records = lines.map((line: any, index: number) => ({
+          date: data.date,
+          payee: data.payee || "",
+          method: data.method,
+          ...(data.treasuryAccount ? { treasuryAccount: data.treasuryAccount } : {}),
+          reference: data.reference || "",
+          chequeNumber: data.chequeNumber || "",
+          bankName: data.bankName || "",
+          chequeDate: isCheque ? new Date(data.chequeDate) : undefined,
+          chequeStatus,
+          issuedAt: isCheque ? now : undefined,
+          clearedAt: isCheque ? undefined : now,
+          statusHistory: [{ status: chequeStatus, at: now, note: isCheque ? "Expense cheque issued" : "Expense paid" }],
+          notes: data.notes || "",
+          category: line.category,
+          description: String(line.description).trim(),
+          amount: Number(line.amount),
+          expenseNumber: expenseNumbers[index],
+          submissionKey,
+          submissionLineIndex: index,
+        }));
+        expenses = await Expense.create(records, { session });
+      });
+      res.status(duplicate ? 200 : 201).json({ data: expenses, duplicate });
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) {
+        const alreadySubmitted = await findSubmittedExpenses();
+        if (alreadySubmitted.length) return res.status(200).json({ data: alreadySubmitted, duplicate: true });
+      }
+      throw error;
+    }
   } catch (error) { next(error); }
+  finally { if (session) await session.endSession(); }
 });
 
 router.post("/", async (req, res, next) => {

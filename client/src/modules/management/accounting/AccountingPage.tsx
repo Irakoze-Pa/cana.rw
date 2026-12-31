@@ -144,10 +144,12 @@ type TreasuryTransaction = {
   _id: string;
   transactionNumber: string;
   date: string;
-  type: "deposit" | "withdrawal" | "transfer";
+  type: "deposit" | "withdrawal" | "transfer" | "adjustment";
   amount: number;
   description: string;
   reference?: string;
+  balanceBefore?: number;
+  balanceAfter?: number;
   account?: TreasuryAccount;
   destinationAccount?: TreasuryAccount;
 };
@@ -355,6 +357,7 @@ export default function AccountingPage() {
   const [journalOpen, setJournalOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [transactionOpen, setTransactionOpen] = useState(false);
+  const [balanceAdjustmentTarget, setBalanceAdjustmentTarget] = useState<TreasuryAccount | null>(null);
   const [assetEditor, setAssetEditor] = useState<FixedAsset | null | "new">(
     null,
   );
@@ -447,8 +450,8 @@ export default function AccountingPage() {
   const balanceSheet = useMemo(() => buildBalanceSheet(trial), [trial]);
   const printReport = () => {
     if (tab === "treasury") {
-      const deposits = treasury.transactions.filter((item) => item.type === "deposit").reduce((sum, item) => sum + Number(item.amount || 0), 0);
-      const withdrawals = treasury.transactions.filter((item) => item.type === "withdrawal").reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      const deposits = treasury.transactions.filter((item) => item.type === "deposit" || (item.type === "adjustment" && Number(item.balanceAfter) > Number(item.balanceBefore))).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+      const withdrawals = treasury.transactions.filter((item) => item.type === "withdrawal" || (item.type === "adjustment" && Number(item.balanceAfter) < Number(item.balanceBefore))).reduce((sum, item) => sum + Number(item.amount || 0), 0);
       printCanaDocument({
         title: "Cash, bank & Mobile Money register",
         reference: `TR-${to.replaceAll("-", "")}`,
@@ -487,7 +490,7 @@ export default function AccountingPage() {
               item.description,
               item.type === "transfer" ? `${item.account?.name || "—"} → ${item.destinationAccount?.name || "—"}` : item.account?.name || "—",
               title(item.type),
-              `${item.type === "withdrawal" ? "−" : item.type === "deposit" ? "+" : ""}${money(item.amount)}`,
+              `${item.type === "withdrawal" || (item.type === "adjustment" && Number(item.balanceAfter) < Number(item.balanceBefore)) ? "−" : item.type === "deposit" || item.type === "adjustment" ? "+" : ""}${money(item.amount)}`,
             ]),
           } },
         ],
@@ -1034,7 +1037,12 @@ export default function AccountingPage() {
         />
       )}
       {tab === "treasury" && (
-        <TreasuryPanel treasury={treasury} loading={loading} />
+        <TreasuryPanel
+          treasury={treasury}
+          loading={loading}
+          canAdjust={canPostJournal}
+          onAdjust={setBalanceAdjustmentTarget}
+        />
       )}
       {tab === "assets" && (
         <FixedAssetsPanel
@@ -1123,6 +1131,22 @@ export default function AccountingPage() {
           onSaved={async () => {
             setTransactionOpen(false);
             await load();
+          }}
+        />
+      )}
+      {balanceAdjustmentTarget && (
+        <TreasuryBalanceAdjustmentModal
+          account={balanceAdjustmentTarget}
+          onClose={() => setBalanceAdjustmentTarget(null)}
+          onSaved={async () => {
+            setBalanceAdjustmentTarget(null);
+            const currentDate = today();
+            if (from === currentDate && to === currentDate) await load();
+            else {
+              setFrom(currentDate);
+              setTo(currentDate);
+              setCustomPeriod(false);
+            }
           }}
         />
       )}
@@ -3207,9 +3231,13 @@ function JournalModal({
 function TreasuryPanel({
   treasury,
   loading,
+  canAdjust,
+  onAdjust,
 }: {
   treasury: TreasuryWorkspace;
   loading: boolean;
+  canAdjust: boolean;
+  onAdjust: (account: TreasuryAccount) => void;
 }) {
   const total = treasury.accounts.reduce(
     (sum, item) => sum + Number(item.balance || 0),
@@ -3284,15 +3312,28 @@ function TreasuryPanel({
                       </p>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <p className="whitespace-nowrap text-sm font-extrabold text-slate-950">
-                      {money(item.balance)}
-                    </p>
-                    <span
-                      className={`text-[10px] font-bold uppercase ${item.status === "active" ? "text-emerald-700" : "text-slate-400"}`}
-                    >
-                      {item.status}
-                    </span>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <div className="text-right">
+                      <p className="whitespace-nowrap text-sm font-extrabold text-slate-950">
+                        {money(item.balance)}
+                      </p>
+                      <span
+                        className={`text-[10px] font-bold uppercase ${item.status === "active" ? "text-emerald-700" : "text-slate-400"}`}
+                      >
+                        {item.status}
+                      </span>
+                    </div>
+                    {canAdjust && item.status === "active" && (
+                      <button
+                        type="button"
+                        onClick={() => onAdjust(item)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-2 text-[10px] font-extrabold text-slate-700 hover:border-slate-950 hover:text-slate-950"
+                        aria-label={`Adjust ${item.name} balance`}
+                      >
+                        <Scale size={13} />
+                        Adjust
+                      </button>
+                    )}
                   </div>
                 </article>
               );
@@ -3333,13 +3374,18 @@ function TreasuryPanel({
                       </span>
                     </td>
                     <td className="px-3 py-3">
-                      <b className="capitalize text-slate-800">{item.type}</b>
+                      <b className="capitalize text-slate-800">{item.type === "adjustment" ? "Balance adjustment" : item.type}</b>
                       <span className="block text-slate-500">
                         {item.description}
                       </span>
                       {item.reference && (
                         <span className="mt-0.5 block text-[9px] font-bold uppercase tracking-wide text-slate-400">
                           Ref: {item.reference}
+                        </span>
+                      )}
+                      {item.balanceBefore !== undefined && item.balanceAfter !== undefined && (
+                        <span className="mt-0.5 block text-[9px] font-semibold text-slate-500">
+                          Reconciled {money(item.balanceBefore)} → {money(item.balanceAfter)} RWF
                         </span>
                       )}
                     </td>
@@ -3350,11 +3396,11 @@ function TreasuryPanel({
                         : ""}
                     </td>
                     <td
-                      className={`px-3 py-3 text-right font-extrabold ${item.type === "deposit" ? "text-emerald-700" : "text-slate-950"}`}
+                      className={`px-3 py-3 text-right font-extrabold ${item.type === "deposit" || (item.type === "adjustment" && Number(item.balanceAfter) > Number(item.balanceBefore)) ? "text-emerald-700" : "text-slate-950"}`}
                     >
-                      {item.type === "deposit"
+                      {item.type === "deposit" || (item.type === "adjustment" && Number(item.balanceAfter) > Number(item.balanceBefore))
                         ? "+"
-                        : item.type === "withdrawal"
+                        : item.type === "withdrawal" || item.type === "adjustment"
                           ? "−"
                           : ""}
                       {money(item.amount)}
@@ -3531,6 +3577,125 @@ function TreasuryAccountModal({
             className="rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white"
           >
             {saving ? "Saving…" : "Add account"}
+          </button>
+        </footer>
+      </form>
+    </div>
+  );
+}
+
+function TreasuryBalanceAdjustmentModal({
+  account,
+  onClose,
+  onSaved,
+}: {
+  account: TreasuryAccount;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { toast } = useToast();
+  const { confirm } = useConfirmation();
+  const [currentBalance, setCurrentBalance] = useState<number | null>(null);
+  const [actualBalance, setActualBalance] = useState("");
+  const [reason, setReason] = useState("");
+  const [loadingBalance, setLoadingBalance] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    void api
+      .get<{ data: { accounts: TreasuryAccount[] } }>("/accounting/treasury-accounts")
+      .then((response) => {
+        if (!mounted) return;
+        const current = response.data.data.accounts.find((item) => item._id === account._id);
+        if (!current) throw new Error("Treasury account not found. Refresh the page and try again.");
+        setCurrentBalance(Number(current.balance || 0));
+        setActualBalance(String(Number(current.balance || 0)));
+      })
+      .catch((cause) => {
+        if (mounted) setError(cause instanceof Error ? cause.message : "Unable to load the current balance.");
+      })
+      .finally(() => {
+        if (mounted) setLoadingBalance(false);
+      });
+    return () => { mounted = false; };
+  }, [account._id]);
+
+  const parsedActual = parseMoneyInput(actualBalance);
+  const difference = currentBalance === null || !Number.isFinite(parsedActual)
+    ? 0
+    : Number((parsedActual - currentBalance).toFixed(2));
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (currentBalance === null) return setError("Current account balance is not available.");
+    if (!Number.isFinite(parsedActual) || parsedActual < 0)
+      return setError("Enter a valid actual balance of zero or more.");
+    if (reason.trim().length < 5)
+      return setError("Enter a reason with at least five characters.");
+    if (Math.abs(difference) < 0.01)
+      return setError("The actual balance already matches the system balance.");
+
+    const accepted = await confirm({
+      title: `Adjust ${account.name}`,
+      description: `Current system balance ${money(currentBalance)} RWF. New counted balance ${money(parsedActual)} RWF. This will post a ${difference > 0 ? "deposit" : "withdrawal"} of ${money(Math.abs(difference))} RWF with your reason in the treasury register and ledger.`,
+      confirmLabel: "Record adjustment",
+      tone: "warning",
+    });
+    if (!accepted) return;
+
+    setSaving(true);
+    setError("");
+    try {
+      const response = await api.post<{ data: { difference: number } }>(
+        `/accounting/treasury-accounts/${account._id}/adjust-balance`,
+        { actualBalance: parsedActual, expectedBalance: currentBalance, reason: reason.trim() },
+      );
+      if (response.data.data.difference === 0) toast("Account balance already matches.", "info");
+      else toast(`Treasury balance adjusted by ${money(Math.abs(response.data.data.difference))} RWF.`, "success");
+      await onSaved();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to adjust the account balance.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-950/60 p-3">
+      <form onSubmit={submit} className="w-full max-w-lg rounded-xl bg-white shadow-2xl">
+        <header className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2 className="font-extrabold">Adjust treasury balance</h2>
+            <p className="text-xs text-slate-500">{account.name}{account.institution ? ` · ${account.institution}` : ""}</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-lg border p-2" aria-label="Close balance adjustment"><X size={16} /></button>
+        </header>
+        <div className="grid gap-3 p-5 sm:grid-cols-2">
+          {error && <p className="border border-red-200 bg-red-50 p-2 text-sm text-red-700 sm:col-span-2">{error}</p>}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 sm:col-span-2">
+            <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">Current system balance</p>
+            <p className="mt-1 text-xl font-black text-slate-950">{loadingBalance ? "Loading…" : currentBalance === null ? "Unavailable" : `${money(currentBalance)} RWF`}</p>
+          </div>
+          <Field label="Actual balance (RWF)">
+            <input type="text" inputMode="decimal" required value={actualBalance} onChange={(event) => setActualBalance(event.target.value)} disabled={loadingBalance || currentBalance === null} placeholder="Enter balance from bank statement" />
+          </Field>
+          <div className="rounded-lg border border-slate-200 px-3 py-2.5">
+            <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">Adjustment</p>
+            <p className={`mt-1 text-sm font-extrabold ${difference > 0 ? "text-emerald-700" : difference < 0 ? "text-red-700" : "text-slate-700"}`}>
+              {loadingBalance ? "—" : `${difference > 0 ? "+" : difference < 0 ? "−" : ""}${money(Math.abs(difference))} RWF`}
+            </p>
+          </div>
+          <Field label="Reason">
+            <input required minLength={5} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. Bank statement reconciliation" />
+          </Field>
+          <p className="text-xs leading-5 text-slate-500 sm:col-span-2">The system posts only the difference as a dated treasury movement, preserving the opening balance and previous transactions.</p>
+        </div>
+        <footer className="flex justify-end gap-2 border-t px-5 py-4">
+          <button type="button" onClick={onClose} className="rounded-lg border px-4 py-2 text-sm font-bold">Cancel</button>
+          <button disabled={saving || loadingBalance || currentBalance === null || Math.abs(difference) < 0.01 || reason.trim().length < 5} className="rounded-lg bg-red-700 px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50">
+            {saving ? "Saving…" : "Record adjustment"}
           </button>
         </footer>
       </form>

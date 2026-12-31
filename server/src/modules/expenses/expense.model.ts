@@ -2,6 +2,8 @@ import mongoose, { Schema } from "mongoose";
 
 const expenseSchema = new Schema({
   expenseNumber: { type: String, required: true, unique: true, index: true },
+  submissionKey: { type: String, trim: true },
+  submissionLineIndex: { type: Number, min: 0 },
   date: { type: Date, required: true, default: Date.now, index: true },
   category: { type: String, required: true, enum: ["transport", "utilities", "rent", "maintenance", "packaging", "labour", "office", "marketing", "taxes_fees", "communication", "insurance", "security", "cleaning", "professional_fees", "licenses_fees", "bank_charges", "other"] },
   description: { type: String, required: true, trim: true },
@@ -20,5 +22,10 @@ const expenseSchema = new Schema({
   statusHistory: [{ status: { type: String, required: true }, at: { type: Date, default: Date.now }, note: { type: String, trim: true, default: "" } }],
   notes: { type: String, trim: true, default: "" },
 }, { timestamps: true });
+
+expenseSchema.index(
+  { submissionKey: 1, submissionLineIndex: 1 },
+  { unique: true, sparse: true },
+);
 
 export default mongoose.models.Expense || mongoose.model("Expense", expenseSchema);
